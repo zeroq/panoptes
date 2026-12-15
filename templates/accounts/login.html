@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}Sign in · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="mx-auto mt-16 max-w-sm">
+    <div class="mb-6 text-center">
+      <i class="fa-solid fa-eye text-3xl text-indigo-400" aria-hidden="true"></i>
+      <h1 class="mt-3 text-xl font-semibold">Sign in to Panoptes</h1>
+      <p class="mt-1 text-sm text-slate-400">Detection-as-code control plane</p>
+    </div>
+
+    <form method="post" class="space-y-4 rounded-lg border border-slate-700 bg-slate-900 p-6">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}" />
+
+      {% if form.non_field_errors %}
+        <div class="rounded-md border border-red-700/60 bg-red-950/80 px-3 py-2 text-sm text-red-300">
+          {{ form.non_field_errors }}
+        </div>
+      {% endif %}
+
+      {% for field in form %}
+        <div>
+          <label for="{{ field.id_for_label }}" class="mb-1 block text-sm text-slate-300">
+            {{ field.label }}
+          </label>
+          {{ field }}
+          {% if field.errors %}
+            <p class="mt-1 text-xs text-red-300">{{ field.errors|striptags }}</p>
+          {% endif %}
+        </div>
+      {% endfor %}
+
+      <button
+        type="submit"
+        class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+      >
+        <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+        Sign in
+      </button>
+    </form>
+  </div>
+{% endblock %}

@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <div>
+      <h1 class="text-2xl font-semibold">Welcome back, {{ user.get_full_name|default:user.username }}</h1>
+      <p class="mt-1 text-sm text-slate-400">
+        Detection-as-code control plane for CrowdStrike, Wiz Defend, and Google SecOps.
+      </p>
+    </div>
+
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+          Your role
+        </h2>
+        <p class="mt-2 text-lg font-semibold">{{ user.get_role_display }}</p>
+        <p class="mt-1 text-xs text-slate-500">Access is enforced server-side on every view.</p>
+      </section>
+
+      {% if is_admin %}
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+            <i class="fa-solid fa-users" aria-hidden="true"></i>
+            Users
+          </h2>
+          <p class="mt-2 text-3xl font-semibold">{{ user_count }}</p>
+          <a href="{% url 'accounts:user_list' %}" class="mt-1 inline-block text-xs text-indigo-400 hover:text-indigo-300">
+            Manage users
+          </a>
+        </section>
+
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+            <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+            Audit entries
+          </h2>
+          <p class="mt-2 text-3xl font-semibold">{{ audit_count }}</p>
+          <a href="{% url 'accounts:audit_list' %}" class="mt-1 inline-block text-xs text-indigo-400 hover:text-indigo-300">
+            View audit log
+          </a>
+        </section>
+      {% endif %}
+    </div>
+
+    {% if is_admin %}
+      <section class="rounded-lg border border-slate-700 bg-slate-900">
+        <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+            Recent activity
+          </h2>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="min-w-full text-sm">
+            <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th class="px-4 py-2">When</th>
+                <th class="px-4 py-2">Actor</th>
+                <th class="px-4 py-2">Action</th>
+                <th class="px-4 py-2">Target</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800">
+              {% for entry in recent_audit %}
+                <tr>
+                  <td class="whitespace-nowrap px-4 py-2 font-mono text-xs text-slate-400">
+                    {{ entry.created_at|date:"Y-m-d H:i" }}
+                  </td>
+                  <td class="px-4 py-2 text-slate-300">{{ entry.actor|default:"system" }}</td>
+                  <td class="px-4 py-2 font-mono text-xs text-slate-300">{{ entry.action }}</td>
+                  <td class="px-4 py-2 font-mono text-xs text-slate-500">
+                    {{ entry.target_type }}{% if entry.target_id %}:{{ entry.target_id }}{% endif %}
+                  </td>
+                </tr>
+              {% empty %}
+                <tr>
+                  <td colspan="4" class="px-4 py-6 text-center text-slate-500">No activity yet.</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% endif %}
+  </div>
+{% endblock %}

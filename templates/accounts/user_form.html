@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }} · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="mx-auto max-w-xl space-y-6">
+    <div>
+      <h1 class="text-2xl font-semibold">{{ title }}</h1>
+      <p class="mt-1 text-sm text-slate-400">All changes are recorded in the audit log.</p>
+    </div>
+
+    <form method="post" class="space-y-4 rounded-lg border border-slate-700 bg-slate-900 p-6">
+      {% csrf_token %}
+
+      {% if form.non_field_errors %}
+        <div class="rounded-md border border-red-700/60 bg-red-950/80 px-3 py-2 text-sm text-red-300">
+          {{ form.non_field_errors }}
+        </div>
+      {% endif %}
+
+      {% for field in form %}
+        <div>
+          <label for="{{ field.id_for_label }}" class="mb-1 block text-sm text-slate-300">
+            {{ field.label }}
+          </label>
+          {{ field }}
+          {% if field.help_text %}
+            <p class="mt-1 text-xs text-slate-500">{{ field.help_text|safe }}</p>
+          {% endif %}
+          {% if field.errors %}
+            <p class="mt-1 text-xs text-red-300">{{ field.errors|striptags }}</p>
+          {% endif %}
+        </div>
+      {% endfor %}
+
+      <div class="flex items-center gap-3">
+        <button
+          type="submit"
+          class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+        >
+          <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+          {{ submit_label }}
+        </button>
+        <a href="{% url 'accounts:user_list' %}" class="text-sm text-slate-400 hover:text-white">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block title %}Audit log · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <div>
+      <h1 class="text-2xl font-semibold">Audit log</h1>
+      <p class="mt-1 text-sm text-slate-400">Append-only record of state-changing actions.</p>
+    </div>
+
+    <div class="overflow-x-auto rounded-lg border border-slate-700 bg-slate-900">
+      <table class="min-w-full text-sm">
+        <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-4 py-3">When</th>
+            <th class="px-4 py-3">Actor</th>
+            <th class="px-4 py-3">Action</th>
+            <th class="px-4 py-3">Target</th>
+            <th class="px-4 py-3">Metadata</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800">
+          {% for entry in entries %}
+            <tr class="hover:bg-slate-800/50">
+              <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-400">
+                {{ entry.created_at|date:"Y-m-d H:i:s" }}
+              </td>
+              <td class="px-4 py-3 text-slate-300">{{ entry.actor|default:"system" }}</td>
+              <td class="px-4 py-3 font-mono text-xs text-slate-200">{{ entry.action }}</td>
+              <td class="px-4 py-3 font-mono text-xs text-slate-500">
+                {{ entry.target_type }}{% if entry.target_id %}:{{ entry.target_id }}{% endif %}
+              </td>
+              <td class="px-4 py-3 font-mono text-xs text-slate-500">{{ entry.metadata|default:"—" }}</td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="px-4 py-6 text-center text-slate-500">No audit entries yet.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if is_paginated %}
+      <div class="flex items-center justify-between text-sm text-slate-400">
+        <span>Page {{ page_obj.number }} of {{ paginator.num_pages }}</span>
+        <div class="flex gap-3">
+          {% if page_obj.has_previous %}
+            <a href="?page={{ page_obj.previous_page_number }}" class="text-indigo-400 hover:text-indigo-300">Previous</a>
+          {% endif %}
+          {% if page_obj.has_next %}
+            <a href="?page={{ page_obj.next_page_number }}" class="text-indigo-400 hover:text-indigo-300">Next</a>
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
+  </div>
+{% endblock %}

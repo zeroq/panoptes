@@ -1,0 +1,133 @@
+{% load static %}
+<!doctype html>
+<html lang="en" class="dark h-full">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Panoptes{% endblock %}</title>
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
+      integrity="sha512-Evv84Mr4kqVGRNSgIGL/F/aIDqQb7xQ2vcrdIwxfjThSH8CSR7PBEakCr51Ck+w+/U6swU2Im1vVX0SVk9ABhg=="
+      crossorigin="anonymous"
+      referrerpolicy="no-referrer"
+    />
+    <link rel="stylesheet" href="{% static 'css/app.css' %}" />
+  </head>
+  <body class="min-h-full bg-slate-950 text-slate-100 antialiased">
+    {% if user.is_authenticated %}
+      <header class="border-b border-slate-800 bg-slate-900">
+        <nav class="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3">
+          <a href="{% url 'dashboard' %}" class="flex items-center gap-2 font-semibold text-slate-100">
+            <i class="fa-solid fa-eye text-indigo-400" aria-hidden="true"></i>
+            Panoptes
+          </a>
+          <div class="flex items-center gap-4 text-sm text-slate-300">
+            <a href="{% url 'dashboard' %}" class="hover:text-white">Dashboard</a>
+            {% if user.role == "admin" %}
+              <a href="{% url 'accounts:user_list' %}" class="hover:text-white">Users</a>
+              <a href="{% url 'accounts:audit_list' %}" class="hover:text-white">Audit log</a>
+            {% endif %}
+          </div>
+          <div class="ml-auto flex items-center gap-4 text-sm">
+            <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-300">
+              <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+              {{ user.get_role_display }}
+            </span>
+            <a href="{% url 'accounts:profile' %}" class="text-slate-300 hover:text-white">Profile</a>
+            <form method="post" action="{% url 'accounts:logout' %}">
+              {% csrf_token %}
+              <button type="submit" class="inline-flex items-center gap-2 text-slate-300 hover:text-white">
+                <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
+                Sign out
+              </button>
+            </form>
+          </div>
+        </nav>
+      </header>
+    {% endif %}
+
+    <main class="mx-auto max-w-6xl px-4 py-8">
+      {% if messages %}
+        <div class="mb-6 space-y-2">
+          {% for message in messages %}
+            <div
+              role="status"
+              class="flex items-center gap-2 rounded-md border px-3 py-2 text-sm
+                {% if message.tags == 'success' %}border-emerald-700/50 bg-emerald-950/70 text-emerald-300
+                {% elif message.tags == 'error' %}border-red-700/60 bg-red-950/80 text-red-300
+                {% elif message.tags == 'warning' %}border-amber-700/60 bg-amber-950/80 text-amber-300
+                {% else %}border-slate-700 bg-slate-800 text-slate-300{% endif %}"
+            >
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+              {{ message }}
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      {% block content %}{% endblock %}
+    </main>
+
+    <dialog
+      id="confirm-dialog"
+      class="w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 backdrop:backdrop-blur-xs"
+    >
+      <form method="dialog" class="p-5">
+        <h2 class="flex items-center gap-2 text-lg font-semibold">
+          <i class="fa-solid fa-triangle-exclamation text-amber-300" aria-hidden="true"></i>
+          Confirm action
+        </h2>
+        <p id="confirm-dialog-message" class="mt-2 text-sm text-slate-300"></p>
+        <div class="mt-5 flex justify-end gap-2">
+          <button
+            value="cancel"
+            class="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            id="confirm-dialog-accept"
+            value="confirm"
+            class="rounded-md bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-500"
+          >
+            Confirm
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="shortcuts-dialog"
+      class="w-full max-w-lg rounded-lg border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 backdrop:backdrop-blur-xs"
+    >
+      <div class="p-5">
+        <div class="flex items-center justify-between">
+          <h2 class="flex items-center gap-2 text-lg font-semibold">
+            <i class="fa-solid fa-keyboard text-indigo-400" aria-hidden="true"></i>
+            Keyboard shortcuts
+          </h2>
+          <button
+            type="button"
+            data-dialog-close="shortcuts-dialog"
+            aria-label="Close shortcuts"
+            class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+        <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt class="font-mono text-slate-400">?</dt>
+          <dd class="text-slate-300">Open this cheat sheet</dd>
+          <dt class="font-mono text-slate-400">Esc</dt>
+          <dd class="text-slate-300">Close dialogs</dd>
+          <dt class="font-mono text-slate-400">Cmd/Ctrl + K</dt>
+          <dd class="text-slate-300">Command palette (coming soon)</dd>
+        </dl>
+      </div>
+    </dialog>
+
+    <script src="{% static 'js/app.js' %}"></script>
+    {% block scripts %}{% endblock %}
+  </body>
+</html>

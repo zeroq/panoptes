@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+
+{% block title %}Users · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <div class="flex items-center justify-between">
+      <div>
+        <h1 class="text-2xl font-semibold">Users</h1>
+        <p class="mt-1 text-sm text-slate-400">Manage accounts and role assignments.</p>
+      </div>
+      <a
+        href="{% url 'accounts:user_create' %}"
+        class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+      >
+        <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+        New user
+      </a>
+    </div>
+
+    <div class="overflow-x-auto rounded-lg border border-slate-700 bg-slate-900">
+      <table class="min-w-full text-sm">
+        <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+          <tr>
+            <th class="px-4 py-3">Username</th>
+            <th class="px-4 py-3">Name</th>
+            <th class="px-4 py-3">Role</th>
+            <th class="px-4 py-3">Status</th>
+            <th class="px-4 py-3 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-800">
+          {% for account in users %}
+            <tr class="hover:bg-slate-800/50">
+              <td class="px-4 py-3 font-mono text-slate-200">{{ account.username }}</td>
+              <td class="px-4 py-3 text-slate-300">
+                {{ account.get_full_name|default:"—" }}
+                {% if account.email %}<div class="text-xs text-slate-500">{{ account.email }}</div>{% endif %}
+              </td>
+              <td class="px-4 py-3">
+                <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-300">
+                  <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                  {{ account.get_role_display }}
+                </span>
+              </td>
+              <td class="px-4 py-3">
+                {% if account.is_active %}
+                  <span class="inline-flex items-center gap-2 rounded border border-emerald-700/50 bg-emerald-950/70 px-2 py-1 text-xs text-emerald-300">
+                    <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                    ACTIVE
+                  </span>
+                {% else %}
+                  <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-400">
+                    <i class="fa-solid fa-ban" aria-hidden="true"></i>
+                    DISABLED
+                  </span>
+                {% endif %}
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex items-center justify-end gap-3">
+                  <a href="{% url 'accounts:user_update' account.pk %}" class="text-indigo-400 hover:text-indigo-300">
+                    <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                    Edit
+                  </a>
+                  {% if account != user %}
+                    <form
+                      method="post"
+                      action="{% url 'accounts:user_toggle' account.pk %}"
+                      data-confirm="{% if account.is_active %}Deactivate{% else %}Activate{% endif %} {{ account.username }}?"
+                    >
+                      {% csrf_token %}
+                      <button type="submit" class="text-slate-400 hover:text-white">
+                        <i class="fa-solid {% if account.is_active %}fa-user-slash{% else %}fa-user-check{% endif %}" aria-hidden="true"></i>
+                        {% if account.is_active %}Deactivate{% else %}Activate{% endif %}
+                      </button>
+                    </form>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="px-4 py-6 text-center text-slate-500">No users yet.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{% endblock %}
