@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Rules · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="flex items-center gap-2 text-2xl font-semibold">
+          <i class="fa-solid fa-shield-halved text-indigo-400" aria-hidden="true"></i>
+          Rules
+        </h1>
+        <p class="mt-1 text-sm text-slate-400">
+          Search detections, inspect versions, and publish immutable changes.
+        </p>
+      </div>
+      <p class="text-xs text-slate-500">
+        Press <kbd class="font-mono text-slate-300">/</kbd> to search
+      </p>
+    </div>
+
+    <form
+      id="rule-filter-form"
+      method="get"
+      action="{% url 'rules:list' %}"
+      hx-get="{% url 'rules:list' %}"
+      hx-target="#rule-results"
+      hx-swap="innerHTML"
+      hx-push-url="true"
+      hx-trigger="submit, change, keyup changed delay:350ms"
+      class="rounded-lg border border-slate-700 bg-slate-900 p-4"
+    >
+      <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_minmax(0,12rem)_minmax(0,12rem)_auto]">
+        <div>
+          <label for="{{ form.q.id_for_label }}" class="sr-only">{{ form.q.label }}</label>
+          <div class="relative">
+            <i
+              class="fa-solid fa-magnifying-glass pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500"
+              aria-hidden="true"
+            ></i>
+            {{ form.q }}
+          </div>
+        </div>
+        <div>
+          <label for="{{ form.platform.id_for_label }}" class="sr-only">{{ form.platform.label }}</label>
+          {{ form.platform }}
+        </div>
+        <div>
+          <label for="{{ form.severity.id_for_label }}" class="sr-only">{{ form.severity.label }}</label>
+          {{ form.severity }}
+        </div>
+        <div>
+          <label for="{{ form.status.id_for_label }}" class="sr-only">{{ form.status.label }}</label>
+          {{ form.status }}
+        </div>
+        <div class="flex items-center gap-2">
+          <button
+            type="submit"
+            class="inline-flex items-center gap-2 rounded-md bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
+            Filter
+          </button>
+          <a
+            href="{% url 'rules:list' %}"
+            class="rounded-md px-2 py-2 text-sm text-slate-400 hover:text-white"
+          >
+            Clear
+          </a>
+        </div>
+      </div>
+    </form>
+
+    <div id="rule-results">
+      {% include "rules/_rule_table.html" %}
+    </div>
+  </div>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{% static 'js/rules.js' %}"></script>
+{% endblock %}

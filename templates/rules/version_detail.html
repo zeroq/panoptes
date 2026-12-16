@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block title %}{{ rule.name }} v{{ version.semver }} · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <nav class="text-sm text-slate-500" aria-label="Breadcrumb">
+      <a href="{% url 'rules:list' %}" class="hover:text-white">Rules</a>
+      <span class="mx-2 text-slate-700">/</span>
+      <a href="{% url 'rules:detail' rule.pk %}" class="hover:text-white">{{ rule.name }}</a>
+      <span class="mx-2 text-slate-700">/</span>
+      <span class="font-mono text-slate-300">v{{ version.semver }}</span>
+    </nav>
+
+    <header class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-semibold">
+          {{ rule.name }}
+          <span class="font-mono text-lg text-slate-400">v{{ version.semver }}</span>
+        </h1>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          {% include "rules/_platform_badge.html" with platform=rule.platform label=rule.get_platform_display %}
+          {% include "rules/_severity_badge.html" with severity=rule.severity %}
+          {% include "rules/_status_badge.html" with status=rule.status %}
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        {% if previous_version %}
+          <a
+            href="{% url 'rules:version' rule.pk previous_version.semver %}"
+            class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+          >
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+            v{{ previous_version.semver }}
+          </a>
+        {% endif %}
+        <a
+          href="{% url 'rules:detail' rule.pk %}"
+          class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+        >
+          <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+          Open editor
+        </a>
+      </div>
+    </header>
+
+    <section class="grid gap-4 rounded-lg border border-slate-700 bg-slate-900 p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Published</h2>
+        <p class="mt-1 font-mono text-sm text-slate-200">{{ version.created_at|date:"Y-m-d H:i" }}</p>
+      </div>
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Author</h2>
+        <p class="mt-1 text-sm text-slate-200">{{ version.author.username|default:"system" }}</p>
+      </div>
+      <div class="sm:col-span-2">
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Git commit</h2>
+        <p class="mt-1 break-all font-mono text-sm text-slate-200">{{ version.commit_sha|default:"—" }}</p>
+      </div>
+      <div class="sm:col-span-2 lg:col-span-4">
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Change summary</h2>
+        <p class="mt-1 text-sm text-slate-300">{{ version.change_summary|default:"No change summary." }}</p>
+      </div>
+    </section>
+
+    <section class="overflow-hidden rounded-lg border border-slate-700 bg-slate-900">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+          <i class="fa-solid fa-code text-indigo-400" aria-hidden="true"></i>
+          Query
+          <span class="font-mono text-xs text-slate-500">.{{ query_extension }}</span>
+        </h2>
+        <span class="font-mono text-xs text-slate-500">{{ version.body|length }} bytes</span>
+      </div>
+      <pre class="overflow-x-auto bg-slate-950 px-4 py-3 font-mono text-xs leading-5 text-slate-200"><code>{{ version.body }}</code></pre>
+    </section>
+
+    {% include "rules/_diff.html" %}
+
+    <div class="grid gap-6 lg:grid-cols-2">
+      <section class="rounded-lg border border-slate-700 bg-slate-900">
+        <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+            <i class="fa-solid fa-filter-circle-xmark text-indigo-400" aria-hidden="true"></i>
+            Exceptions
+          </h2>
+          <span class="font-mono text-xs text-slate-500">{{ version.exceptions.count }}</span>
+        </div>
+        <ul class="divide-y divide-slate-800">
+          {% for exception in version.exceptions.all %}
+            <li class="p-4">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                  {{ exception.get_kind_display }}
+                </span>
+                <p class="text-sm font-medium text-slate-200">{{ exception.name }}</p>
+              </div>
+              <p class="mt-2 break-all font-mono text-xs text-slate-300">{{ exception.expression }}</p>
+              {% if exception.reason %}
+                <p class="mt-2 text-xs text-slate-500">{{ exception.reason }}</p>
+              {% endif %}
+            </li>
+          {% empty %}
+            <li class="px-4 py-8 text-center text-sm text-slate-500">No exceptions for this version.</li>
+          {% endfor %}
+        </ul>
+      </section>
+
+      <section class="rounded-lg border border-slate-700 bg-slate-900">
+        <div class="border-b border-slate-800 px-4 py-3">
+          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+            <i class="fa-solid fa-circle-info text-slate-500" aria-hidden="true"></i>
+            Metadata
+          </h2>
+        </div>
+        {% if version.metadata %}
+          <dl class="divide-y divide-slate-800 text-sm">
+            {% for key, value in version.metadata.items %}
+              <div class="flex items-start justify-between gap-4 px-4 py-3">
+                <dt class="font-mono text-xs text-slate-500">{{ key }}</dt>
+                <dd class="break-all text-right font-mono text-xs text-slate-300">{{ value }}</dd>
+              </div>
+            {% endfor %}
+          </dl>
+        {% else %}
+          <p class="px-4 py-8 text-center text-sm text-slate-500">No metadata for this version.</p>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+{% endblock %}

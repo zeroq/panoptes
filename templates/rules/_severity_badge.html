@@ -1,0 +1,26 @@
+{% if severity == "critical" %}
+  <span class="inline-flex items-center gap-2 rounded border border-red-700/60 bg-red-950/80 px-2 py-1 text-xs font-medium text-red-300">
+    <i class="fa-solid fa-radiation" aria-hidden="true"></i>
+    CRITICAL
+  </span>
+{% elif severity == "high" %}
+  <span class="inline-flex items-center gap-2 rounded border border-orange-700/60 bg-orange-950/80 px-2 py-1 text-xs font-medium text-orange-300">
+    <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+    HIGH
+  </span>
+{% elif severity == "medium" %}
+  <span class="inline-flex items-center gap-2 rounded border border-amber-700/60 bg-amber-950/80 px-2 py-1 text-xs font-medium text-amber-300">
+    <i class="fa-solid fa-minus" aria-hidden="true"></i>
+    MEDIUM
+  </span>
+{% elif severity == "low" %}
+  <span class="inline-flex items-center gap-2 rounded border border-sky-700/60 bg-sky-950/80 px-2 py-1 text-xs font-medium text-sky-300">
+    <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+    LOW
+  </span>
+{% else %}
+  <span class="inline-flex items-center gap-2 rounded border border-slate-600 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-300">
+    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+    INFO
+  </span>
+{% endif %}

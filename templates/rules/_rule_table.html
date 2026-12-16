@@ -1,0 +1,77 @@
+<div class="rounded-lg border border-slate-700 bg-slate-900" data-rule-catalog>
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+    <p class="text-sm text-slate-400">
+      <span class="font-mono text-slate-200">{{ rule_count }}</span>
+      rule{{ rule_count|pluralize }}
+    </p>
+    <p class="hidden text-xs text-slate-500 sm:block">
+      <kbd class="font-mono text-slate-400">J</kbd>/<kbd class="font-mono text-slate-400">K</kbd>
+      to move, <kbd class="font-mono text-slate-400">Enter</kbd> to open
+    </p>
+  </div>
+  <div class="overflow-x-auto">
+    <table class="min-w-full text-sm">
+      <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+        <tr>
+          <th class="px-4 py-3">Rule</th>
+          <th class="px-4 py-3">Platform</th>
+          <th class="px-4 py-3">Severity</th>
+          <th class="px-4 py-3">Status</th>
+          <th class="px-4 py-3">Version</th>
+          <th class="px-4 py-3">Owner</th>
+          <th class="px-4 py-3">Updated</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800">
+        {% for rule in rules %}
+          <tr
+            data-rule-row
+            data-href="{% url 'rules:detail' rule.pk %}"
+            class="group transition-colors hover:bg-slate-800/50 focus-within:bg-slate-800/50"
+          >
+            <td class="max-w-md px-4 py-3">
+              <a
+                href="{% url 'rules:detail' rule.pk %}"
+                data-rule-link
+                class="font-medium text-slate-100 hover:text-indigo-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+              >
+                {{ rule.name }}
+              </a>
+              <div class="mt-1 truncate text-xs text-slate-500">
+                {{ rule.description|default:"No description" }}
+              </div>
+            </td>
+            <td class="whitespace-nowrap px-4 py-3">
+              {% include "rules/_platform_badge.html" with platform=rule.platform label=rule.get_platform_display %}
+            </td>
+            <td class="whitespace-nowrap px-4 py-3">
+              {% include "rules/_severity_badge.html" with severity=rule.severity %}
+            </td>
+            <td class="whitespace-nowrap px-4 py-3">
+              {% include "rules/_status_badge.html" with status=rule.status %}
+            </td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-300">
+              {% if rule.version %}v{{ rule.version }}{% else %}—{% endif %}
+            </td>
+            <td class="whitespace-nowrap px-4 py-3 text-slate-400">
+              {{ rule.owner.username|default:"Unassigned" }}
+            </td>
+            <td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">
+              {{ rule.updated_at|date:"Y-m-d H:i" }}
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="7" class="px-4 py-12 text-center">
+              <i class="fa-solid fa-shield-halved text-2xl text-slate-600" aria-hidden="true"></i>
+              <p class="mt-2 text-slate-400">No rules match these filters.</p>
+              <p class="mt-1 text-xs text-slate-500">
+                Run <span class="font-mono">panoptes_sync_git</span> to import rules from the Git repository.
+              </p>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>

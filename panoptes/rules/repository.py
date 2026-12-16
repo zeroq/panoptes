@@ -1,0 +1,576 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+from django.conf import settings
+from django.contrib.auth import get_user_model
+
+from panoptes.rules.models import (
+    ExceptionKind,
+    Platform,
+    Rule,
+    RuleStatus,
+    RuleVersion,
+    Severity,
+    VersionBump,
+)
+from panoptes.rules.services import (
+    VersionConflict,
+    create_rule,
+    create_rule_version,
+    format_semver,
+    parse_semver,
+    set_rule_status,
+)
+
+PLATFORM_QUERY_EXTENSIONS = {
+    Platform.CROWDSTRIKE: "cql",
+    Platform.WIZ: "cql",
+    Platform.WIZ_DEFEND: "cql",
+    Platform.GOOGLE_SECOPS: "yaral",
+}
+METADATA_FILENAMES = {"rule.yaml", "rule.yml"}
+
+
+class RuleSyncError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class RuleSpec:
+    path: Path
+    name: str
+    platform: str
+    body: str
+    description: str = ""
+    severity: str = Severity.MEDIUM
+    status: str = RuleStatus.DRAFT
+    tags: tuple[str, ...] = ()
+    version: str | None = None
+    metadata: dict = field(default_factory=dict)
+    exceptions: tuple[dict, ...] = ()
+    rule_id: str | None = None
+    owner: str | None = None
+    change_summary: str = ""
+
+
+@dataclass
+class SyncResult:
+    created: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def _run_git(repo_path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo_path), *args],
+        check=check,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _commit_git(repo_path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_path),
+            "-c",
+            f"user.name={settings.PANOPTES_GIT_AUTHOR_NAME}",
+            "-c",
+            f"user.email={settings.PANOPTES_GIT_AUTHOR_EMAIL}",
+            *args,
+        ],
+        check=check,
+        capture_output=True,
+        text=True,
+    )
+
+
+def ensure_repository(repo_path: Path, *, remote_url: str = "", branch: str = "main") -> Path:
+    repo_path = Path(repo_path)
+    if (repo_path / ".git").exists():
+        return repo_path
+    repo_path.parent.mkdir(parents=True, exist_ok=True)
+    if remote_url:
+        subprocess.run(
+            ["git", "clone", "--branch", branch, remote_url, str(repo_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        repo_path.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "init", "-b", branch, str(repo_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    return repo_path
+
+
+def pull_repository(repo_path: Path, *, remote_url: str, branch: str) -> None:
+    if not remote_url:
+        return
+    remotes = _run_git(repo_path, "remote").stdout.split()
+    if "origin" not in remotes:
+        _run_git(repo_path, "remote", "add", "origin", remote_url)
+    _run_git(repo_path, "fetch", "origin")
+    _run_git(repo_path, "checkout", branch)
+    _run_git(repo_path, "pull", "--ff-only", "origin", branch)
+
+
+def current_commit_sha(repo_path: Path) -> str:
+    result = _run_git(repo_path, "rev-parse", "HEAD", check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def discover_rule_files(repo_path: Path, rules_subdir: str = "rules") -> list[Path]:
+    root = Path(repo_path) / rules_subdir
+    if not root.is_dir():
+        return []
+    return sorted(
+        path for path in root.rglob("*") if path.is_file() and path.name in METADATA_FILENAMES
+    )
+
+
+def _load_body(data: dict, path: Path, repo_root: Path) -> str:
+    query_file = data.get("query_file")
+    if query_file:
+        candidate = (path.parent / str(query_file)).resolve()
+        if not candidate.is_relative_to(repo_root.resolve()):
+            raise RuleSyncError(f"query_file escapes repository: {query_file}")
+        if not candidate.is_file():
+            raise RuleSyncError(f"query_file not found: {query_file}")
+        return candidate.read_text(encoding="utf-8")
+    if data.get("query") is not None:
+        return str(data["query"])
+    siblings = sorted(path.parent.glob("query.*"))
+    if len(siblings) == 1:
+        return siblings[0].read_text(encoding="utf-8")
+    raise RuleSyncError("no query_file, query, or single query.* file found")
+
+
+def _load_exceptions(data: dict) -> tuple[dict, ...]:
+    raw = data.get("exceptions") or []
+    if not isinstance(raw, list):
+        raise RuleSyncError("exceptions must be a list")
+    exceptions = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise RuleSyncError(f"exception #{index} must be a mapping")
+        payload = dict(item)
+        payload.pop("created_by", None)
+        payload.setdefault("kind", ExceptionKind.ALLOWLIST.value)
+        try:
+            payload["kind"] = ExceptionKind(payload["kind"]).value
+        except ValueError as exc:
+            raise RuleSyncError(f"exception #{index} has invalid kind") from exc
+        if not payload.get("name") or not payload.get("expression"):
+            raise RuleSyncError(f"exception #{index} requires name and expression")
+        payload.setdefault("metadata", {})
+        payload.setdefault("reason", "")
+        exceptions.append(payload)
+    return tuple(exceptions)
+
+
+def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise RuleSyncError(f"invalid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuleSyncError("rule metadata must be a mapping")
+
+    name = str(data.get("name") or "").strip()
+    platform_raw = str(data.get("platform") or "").strip()
+    if not name or not platform_raw:
+        raise RuleSyncError("rule metadata requires name and platform")
+    try:
+        platform = Platform(platform_raw)
+    except ValueError as exc:
+        raise RuleSyncError(f"unknown platform: {platform_raw}") from exc
+
+    severity_raw = data.get("severity") or Severity.MEDIUM.value
+    try:
+        severity = Severity(str(severity_raw))
+    except ValueError as exc:
+        raise RuleSyncError(f"unknown severity: {severity_raw}") from exc
+
+    status_raw = data.get("status") or RuleStatus.DRAFT.value
+    try:
+        status = RuleStatus(str(status_raw))
+    except ValueError as exc:
+        raise RuleSyncError(f"unknown status: {status_raw}") from exc
+
+    tags = data.get("tags") or []
+    if not isinstance(tags, list):
+        raise RuleSyncError("tags must be a list")
+
+    version = data.get("version")
+    if version is not None:
+        try:
+            parse_semver(str(version))
+        except ValueError as exc:
+            raise RuleSyncError(str(exc)) from exc
+        version = str(version)
+
+    metadata = data.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise RuleSyncError("metadata must be a mapping")
+
+    rule_id = data.get("id")
+    if rule_id is not None:
+        try:
+            rule_id = str(uuid.UUID(str(rule_id)))
+        except ValueError as exc:
+            raise RuleSyncError("id must be a UUID") from exc
+
+    owner = data.get("owner")
+    owner = str(owner) if owner else None
+
+    return RuleSpec(
+        path=path,
+        name=name,
+        platform=platform.value,
+        body=_load_body(data, path, repo_root),
+        description=str(data.get("description") or ""),
+        severity=severity.value,
+        status=status.value,
+        tags=tuple(str(tag) for tag in tags),
+        version=version,
+        metadata=metadata,
+        exceptions=_load_exceptions(data),
+        rule_id=rule_id,
+        owner=owner,
+        change_summary=str(data.get("change_summary") or ""),
+    )
+
+
+def _exception_signature(name, kind, expression, reason, metadata) -> tuple:
+    return (
+        str(name or ""),
+        str(kind or ""),
+        str(expression or ""),
+        str(reason or ""),
+        json.dumps(metadata or {}, sort_keys=True, default=str),
+    )
+
+
+def _model_exception_signature(exception) -> tuple:
+    return _exception_signature(
+        exception.name,
+        exception.kind,
+        exception.expression,
+        exception.reason,
+        exception.metadata,
+    )
+
+
+def _spec_exception_signature(exception: dict) -> tuple:
+    return _exception_signature(
+        exception.get("name"),
+        exception.get("kind", ExceptionKind.ALLOWLIST.value),
+        exception.get("expression"),
+        exception.get("reason"),
+        exception.get("metadata"),
+    )
+
+
+def _version_matches(version: RuleVersion, spec: RuleSpec) -> bool:
+    if version.body != spec.body:
+        return False
+    if (version.metadata or {}) != (spec.metadata or {}):
+        return False
+    existing = sorted(_model_exception_signature(exc) for exc in version.exceptions.all())
+    incoming = sorted(_spec_exception_signature(exc) for exc in spec.exceptions)
+    return existing == incoming
+
+
+def _update_rule_fields(rule: Rule, spec: RuleSpec, owner) -> list[str]:
+    changed = []
+    for field_name, value in (
+        ("name", spec.name),
+        ("description", spec.description),
+        ("severity", spec.severity),
+        ("tags", list(spec.tags)),
+    ):
+        if getattr(rule, field_name) != value:
+            setattr(rule, field_name, value)
+            changed.append(field_name)
+    if spec.owner is not None and rule.owner_id != getattr(owner, "pk", None):
+        rule.owner = owner
+        changed.append("owner")
+    if changed:
+        rule.save(update_fields=[*changed, "updated_at"])
+    return changed
+
+
+def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str) -> RuleVersion:
+    kwargs = {
+        "rule": rule,
+        "body": spec.body,
+        "metadata": spec.metadata,
+        "commit_sha": commit_sha,
+        "change_summary": spec.change_summary or "Synced from Git",
+        "exceptions": list(spec.exceptions),
+    }
+    if spec.version is not None:
+        kwargs["version"] = spec.version
+    return create_rule_version(**kwargs)
+
+
+def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str) -> str:
+    owner = None
+    if spec.owner is not None:
+        user_model = get_user_model()
+        owner = user_model.objects.filter(username=spec.owner).first()
+        if owner is None:
+            raise RuleSyncError(f"owner not found: {spec.owner}")
+
+    if spec.rule_id is not None:
+        rule = Rule.objects.filter(pk=spec.rule_id).first()
+    else:
+        rule = (
+            Rule.objects.filter(platform=spec.platform, name=spec.name)
+            .order_by("created_at")
+            .first()
+        )
+
+    if rule is None:
+        rule = create_rule(
+            rule_id=spec.rule_id,
+            name=spec.name,
+            platform=spec.platform,
+            severity=spec.severity,
+            status=spec.status,
+            description=spec.description,
+            tags=list(spec.tags),
+            owner=owner,
+            body=None,
+        )
+        _create_sync_version(rule, spec, commit_sha)
+        return "created"
+
+    changed = _update_rule_fields(rule, spec, owner)
+    status_changed = False
+    if rule.status != spec.status:
+        set_rule_status(rule=rule, status=spec.status, actor=None)
+        status_changed = True
+
+    latest = rule.latest_version
+    if latest is not None and _version_matches(latest, spec):
+        return "updated" if changed or status_changed else "skipped"
+
+    _create_sync_version(rule, spec, commit_sha)
+    return "updated"
+
+
+def sync_rules(
+    *,
+    repo_path: Path | str | None = None,
+    remote_url: str | None = None,
+    branch: str | None = None,
+    pull: bool = True,
+    rules_subdir: str = "rules",
+) -> SyncResult:
+    path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
+    url = settings.PANOPTES_RULES_GIT_URL if remote_url is None else remote_url
+    branch = branch or settings.PANOPTES_RULES_GIT_BRANCH
+    ensure_repository(path, remote_url=url or "", branch=branch)
+    if pull and url:
+        pull_repository(path, remote_url=url, branch=branch)
+
+    result = SyncResult()
+    commit_sha = current_commit_sha(path)
+    for spec_path in discover_rule_files(path, rules_subdir):
+        try:
+            spec = load_rule_spec(spec_path, path)
+            outcome = _apply_spec(spec, path, commit_sha)
+        except (RuleSyncError, VersionConflict) as exc:
+            result.errors.append(f"{spec_path}: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            result.errors.append(f"{spec_path}: {exc}")
+        else:
+            getattr(result, outcome).append(str(spec_path))
+    return result
+
+
+def _find_rule_metadata_path(repo_path: Path, rule: Rule, rules_subdir: str) -> Path | None:
+    candidates = discover_rule_files(repo_path, rules_subdir)
+    parsed = []
+    for path in candidates:
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if isinstance(data, dict):
+            parsed.append((path, data))
+
+    for path, data in parsed:
+        if str(data.get("id") or "") == str(rule.pk):
+            return path
+    for path, data in parsed:
+        if (
+            str(data.get("platform") or "") == str(rule.platform)
+            and str(data.get("name") or "") == rule.name
+        ):
+            return path
+    return None
+
+
+def _serialize_exception(exception: Any) -> dict:
+    if isinstance(exception, dict):
+        data = dict(exception)
+    else:
+        data = {
+            "kind": exception.kind,
+            "name": exception.name,
+            "expression": exception.expression,
+            "reason": exception.reason,
+            "metadata": exception.metadata,
+        }
+    data.pop("created_by", None)
+    data["kind"] = ExceptionKind(data.get("kind", ExceptionKind.ALLOWLIST.value)).value
+    return {
+        "kind": data["kind"],
+        "name": data.get("name", ""),
+        "expression": data.get("expression", ""),
+        "reason": data.get("reason", ""),
+        "metadata": data.get("metadata") or {},
+    }
+
+
+def commit_rule_snapshot(
+    *,
+    rule: Rule,
+    semver: str,
+    body: str,
+    metadata: dict | None = None,
+    exceptions: list[dict] | None = None,
+    change_summary: str = "",
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+    commit_message: str | None = None,
+) -> str:
+    path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
+    path = ensure_repository(
+        path,
+        remote_url=settings.PANOPTES_RULES_GIT_URL or "",
+        branch=settings.PANOPTES_RULES_GIT_BRANCH,
+    )
+    root = path / rules_subdir
+    metadata_path = _find_rule_metadata_path(path, rule, rules_subdir)
+    if metadata_path is None:
+        metadata_path = root / str(rule.platform) / str(rule.pk) / "rule.yaml"
+    rule_dir = metadata_path.parent
+
+    existing = {}
+    if metadata_path.exists():
+        try:
+            existing = yaml.safe_load(metadata_path.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
+
+    extension = PLATFORM_QUERY_EXTENSIONS.get(rule.platform, "query")
+    query_name = str(existing.get("query_file") or f"query.{extension}")
+    query_path = rule_dir / query_name
+
+    data = {
+        "id": str(rule.pk),
+        "name": rule.name,
+        "description": rule.description,
+        "platform": str(rule.platform),
+        "severity": str(rule.severity),
+        "status": str(rule.status),
+        "tags": list(rule.tags or []),
+        "version": semver,
+        "query_file": query_path.name,
+        "metadata": metadata or {},
+        "exceptions": [_serialize_exception(exc) for exc in (exceptions or [])],
+        "change_summary": change_summary,
+    }
+
+    rule_dir.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    query_path.write_text(body, encoding="utf-8")
+
+    relative_paths = [
+        str(metadata_path.relative_to(path)),
+        str(query_path.relative_to(path)),
+    ]
+    _run_git(path, "add", "--", *relative_paths)
+    diff = _run_git(path, "diff", "--cached", "--quiet", check=False)
+    if diff.returncode == 0:
+        return current_commit_sha(path)
+
+    message = commit_message or f"rule: publish {rule.name} v{semver}"
+    _commit_git(path, "commit", "-m", message, "--", *relative_paths)
+    return current_commit_sha(path)
+
+
+def publish_rule_version(
+    *,
+    rule: Rule,
+    body: str,
+    bump: str = VersionBump.PATCH,
+    version: str | None = None,
+    metadata: dict | None = None,
+    author=None,
+    change_summary: str = "",
+    exceptions: list[dict] | None = None,
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+    commit_message: str | None = None,
+) -> RuleVersion:
+    latest = rule.latest_version
+    if metadata is None and latest is not None:
+        metadata = dict(latest.metadata or {})
+    if exceptions is None and latest is not None:
+        exceptions = [_serialize_exception(exc) for exc in latest.exceptions.all()]
+
+    if version is not None:
+        major, minor, patch = parse_semver(version)
+        if latest is not None and (major, minor, patch) <= (
+            latest.major,
+            latest.minor,
+            latest.patch,
+        ):
+            raise VersionConflict(f"{version} must be greater than current version {latest.semver}")
+        semver = format_semver(major, minor, patch)
+    else:
+        major, minor, patch = rule.next_semver(bump)
+        semver = format_semver(major, minor, patch)
+
+    commit_sha = commit_rule_snapshot(
+        rule=rule,
+        semver=semver,
+        body=body,
+        metadata=metadata,
+        exceptions=exceptions,
+        change_summary=change_summary,
+        repo_path=repo_path,
+        rules_subdir=rules_subdir,
+        commit_message=commit_message,
+    )
+    return create_rule_version(
+        rule=rule,
+        body=body,
+        version=semver,
+        metadata=metadata,
+        author=author,
+        commit_sha=commit_sha,
+        change_summary=change_summary,
+        exceptions=exceptions,
+    )

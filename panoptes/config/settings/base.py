@@ -10,6 +10,12 @@ env = environ.Env(
 )
 environ.Env.read_env(BASE_DIR / ".env")
 
+
+def _resolve_path(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else BASE_DIR / path
+
+
 SECRET_KEY = env("DJANGO_SECRET_KEY", default="django-insecure-dev-only-change-me")
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
@@ -24,6 +30,9 @@ INSTALLED_APPS = [
     "channels",
     "ninja",
     "panoptes.accounts",
+    "panoptes.rules",
+    "panoptes.deployments",
+    "panoptes.telemetry",
 ]
 
 MIDDLEWARE = [
@@ -94,3 +103,19 @@ CHANNEL_LAYERS = {
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="redis://localhost:6379/0")
 CELERY_RESULT_BACKEND = env("CELERY_RESULT_BACKEND", default="redis://localhost:6379/1")
 CELERY_TASK_ALWAYS_EAGER = False
+
+PANOPTES_RULES_GIT_URL = env("PANOPTES_RULES_GIT_URL", default="")
+PANOPTES_RULES_GIT_BRANCH = env("PANOPTES_RULES_GIT_BRANCH", default="main")
+PANOPTES_RULES_LOCAL_PATH = _resolve_path(env("PANOPTES_RULES_LOCAL_PATH", default="./rules_repo"))
+PANOPTES_GIT_AUTHOR_NAME = env("PANOPTES_GIT_AUTHOR_NAME", default="Panoptes Bot")
+PANOPTES_GIT_AUTHOR_EMAIL = env("PANOPTES_GIT_AUTHOR_EMAIL", default="panoptes@localhost")
+
+PANOPTES_METRICS_LOOKBACK_DAYS = env.int("PANOPTES_METRICS_LOOKBACK_DAYS", default=30)
+
+PANOPTES_WIZ_ENABLED = env.bool("PANOPTES_WIZ_ENABLED", default=False)
+PANOPTES_WIZ_CLIENT_ID = env("PANOPTES_WIZ_CLIENT_ID", default="")
+PANOPTES_WIZ_CLIENT_SECRET = env("PANOPTES_WIZ_CLIENT_SECRET", default="")
+PANOPTES_WIZ_API_URL = env("PANOPTES_WIZ_API_URL", default="")
+PANOPTES_WIZ_AUTH_URL = env("PANOPTES_WIZ_AUTH_URL", default="")
+PANOPTES_WIZ_AUDIENCE = env("PANOPTES_WIZ_AUDIENCE", default="wiz-api")
+PANOPTES_WIZ_TIMEOUT_SECONDS = env.float("PANOPTES_WIZ_TIMEOUT_SECONDS", default=15.0)

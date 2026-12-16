@@ -1,0 +1,26 @@
+{% if diff.has_changes %}
+  <div class="overflow-hidden rounded-lg border border-slate-700 bg-slate-900" data-diff>
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+      <h3 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+        <i class="fa-solid fa-code-compare text-indigo-400" aria-hidden="true"></i>
+        Diff
+        <span class="font-mono text-xs text-slate-500">{{ diff.old_label }} → {{ diff.new_label }}</span>
+      </h3>
+      <p class="font-mono text-xs">
+        <span class="text-emerald-400">+{{ diff.added_count }}</span>
+        <span class="ml-2 text-red-400">-{{ diff.removed_count }}</span>
+      </p>
+    </div>
+    <div class="overflow-x-auto">
+      <pre class="min-w-full whitespace-pre py-2 font-mono text-xs leading-5">{% for line in diff.lines %}<span class="block px-4 {% if line.kind == 'added' %}bg-emerald-950/50 text-emerald-300{% elif line.kind == 'removed' %}bg-red-950/50 text-red-300{% elif line.kind == 'hunk' %}bg-indigo-950/40 text-indigo-300{% elif line.kind == 'meta' %}text-slate-500{% else %}text-slate-300{% endif %}">{{ line.text|default:" " }}</span>{% endfor %}</pre>
+    </div>
+  </div>
+{% else %}
+  <div class="rounded-lg border border-slate-700 bg-slate-900 p-4" data-diff>
+    <h3 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+      <i class="fa-solid fa-code-compare text-slate-500" aria-hidden="true"></i>
+      Diff
+    </h3>
+    <p class="mt-1 text-sm text-slate-500">No changes against {{ diff.old_label }}.</p>
+  </div>
+{% endif %}

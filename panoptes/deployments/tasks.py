@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import logging
+
+from celery import shared_task
+
+from panoptes.deployments.connectors import connector_for_target
+from panoptes.deployments.drift import compare_remote_state
+from panoptes.deployments.errors import DeploymentConflict
+from panoptes.deployments.models import Deployment, DeploymentAction
+from panoptes.deployments.progress import broadcast_deployment
+from panoptes.deployments.services import (
+    complete_deployment,
+    complete_drift_check,
+    fail_deployment,
+    get_state,
+    mark_running,
+    queue_all_drift_checks,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@shared_task
+def deploy_rule_deployment(deployment_id) -> dict:
+    deployment = (
+        Deployment.objects.select_related("rule", "rule_version", "target", "requested_by")
+        .filter(pk=deployment_id)
+        .first()
+    )
+    if deployment is None:
+        return {"status": "missing", "deployment_id": str(deployment_id)}
+    if deployment.action not in {DeploymentAction.DEPLOY, DeploymentAction.ROLLBACK}:
+        return {"status": "skipped", "deployment_id": str(deployment.pk)}
+    if deployment.is_terminal:
+        return {"status": deployment.status, "deployment_id": str(deployment.pk)}
+
+    deployment = mark_running(deployment)
+    broadcast_deployment(deployment, "started", message="Deployment started")
+    state = get_state(deployment.rule, deployment.target)
+    connector = None
+    try:
+        connector = connector_for_target(deployment.target)
+        result = connector.deploy_rule(
+            deployment.rule_version,
+            remote_id=state.remote_id or None,
+            enabled=deployment.enabled,
+            target=deployment.target.environment,
+        )
+        remote_state = None
+        if result.remote_id:
+            try:
+                remote_state = connector.fetch_deployed_state(result.remote_id)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Deployment succeeded but remote state refresh failed",
+                    exc_info=True,
+                    extra={"deployment_id": str(deployment.pk)},
+                )
+        deployment = complete_deployment(deployment, result, remote_state=remote_state)
+    except Exception as exc:
+        deployment = fail_deployment(deployment, exc)
+        broadcast_deployment(deployment, "failed", message=str(exc))
+        raise
+    finally:
+        if connector is not None:
+            connector.close()
+
+    broadcast_deployment(deployment, "succeeded", message=deployment.message)
+    return {"status": deployment.status, "deployment_id": str(deployment.pk)}
+
+
+@shared_task
+def check_deployment_drift(deployment_id) -> dict:
+    deployment = (
+        Deployment.objects.select_related("rule", "rule_version", "target", "requested_by")
+        .filter(pk=deployment_id)
+        .first()
+    )
+    if deployment is None:
+        return {"status": "missing", "deployment_id": str(deployment_id)}
+    if deployment.action != DeploymentAction.DRIFT_CHECK:
+        return {"status": "skipped", "deployment_id": str(deployment.pk)}
+    if deployment.is_terminal:
+        return {"status": deployment.status, "deployment_id": str(deployment.pk)}
+
+    deployment = mark_running(deployment)
+    broadcast_deployment(deployment, "started", message="Drift check started")
+    state = get_state(deployment.rule, deployment.target)
+    connector = None
+    try:
+        if not state.remote_id:
+            raise DeploymentConflict("This rule has not been deployed to the selected target")
+        connector = connector_for_target(deployment.target)
+        remote_state = connector.fetch_deployed_state(state.remote_id)
+        report = compare_remote_state(
+            deployment.rule_version,
+            remote_state,
+            expected_enabled=state.desired_enabled,
+        )
+        deployment = complete_drift_check(deployment, report, remote_state)
+    except Exception as exc:
+        deployment = fail_deployment(deployment, exc)
+        broadcast_deployment(deployment, "failed", message=str(exc))
+        raise
+    finally:
+        if connector is not None:
+            connector.close()
+
+    broadcast_deployment(deployment, "drift_result", message=deployment.message)
+    return {
+        "status": deployment.status,
+        "deployment_id": str(deployment.pk),
+        "drift": deployment.drift.get("detected", False),
+    }
+
+
+@shared_task
+def sync_all_deployments() -> dict:
+    deployments = queue_all_drift_checks()
+    for deployment in deployments:
+        check_deployment_drift.delay(str(deployment.pk))
+    return {"queued": len(deployments)}

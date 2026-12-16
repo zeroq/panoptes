@@ -1,0 +1,14 @@
+from django.urls import path
+
+from panoptes.rules import views
+
+app_name = "rules"
+
+urlpatterns = [
+    path("", views.rule_list, name="list"),
+    path("<uuid:pk>/", views.rule_detail, name="detail"),
+    path("<uuid:pk>/validate/", views.rule_validate, name="validate"),
+    path("<uuid:pk>/diff/", views.rule_diff, name="diff"),
+    path("<uuid:pk>/publish/", views.rule_publish, name="publish"),
+    path("<uuid:pk>/versions/<str:version>/", views.rule_version_detail, name="version"),
+]

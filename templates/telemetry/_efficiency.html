@@ -1,0 +1,148 @@
+{% load static %}
+<section id="efficiency" class="rounded-lg border border-slate-700 bg-slate-900">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+    <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+      <i class="fa-solid fa-chart-line text-indigo-400" aria-hidden="true"></i>
+      Rule efficiency
+    </h2>
+    <div class="flex items-center gap-3">
+      <span class="rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+        Last {{ metric_window_days }} days
+      </span>
+      {% if user.is_staff %}
+        <a
+          href="{% url 'admin:telemetry_rulemetricsample_changelist' %}"
+          class="text-xs text-slate-400 hover:text-white"
+        >
+          All samples
+        </a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if not metric_summary.samples %}
+    <div class="p-4 text-sm text-slate-500">
+      <p class="flex items-center gap-2">
+        <i class="fa-solid fa-chart-simple" aria-hidden="true"></i>
+        No efficiency samples in the last {{ metric_window_days }} days.
+      </p>
+      <p class="mt-2 max-w-3xl text-xs text-slate-500">
+        Metrics are collected asynchronously from the deployment targets. Run
+        <code class="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">python manage.py panoptes_collect_metrics --sync</code>
+        to collect now, or wait for the scheduled sync.
+      </p>
+    </div>
+  {% else %}
+    <dl class="grid grid-cols-1 gap-px border-b border-slate-800 bg-slate-800 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="bg-slate-900 p-4">
+        <dt class="flex items-center gap-2 text-xs text-slate-500">
+          <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+          Triggers
+        </dt>
+        <dd class="mt-2 text-2xl font-semibold text-slate-100">{{ metric_summary.triggers }}</dd>
+        <p class="mt-1 text-xs text-slate-500">Correlated detections in the window</p>
+      </div>
+
+      <div class="bg-slate-900 p-4">
+        <dt class="flex items-center gap-2 text-xs text-slate-500">
+          <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+          True positives
+        </dt>
+        <dd class="mt-2 text-2xl font-semibold text-slate-100">{{ metric_summary.true_positives }}</dd>
+        <p class="mt-1 text-xs text-slate-500">
+          {% if metric_summary.triggers %}
+            {{ metric_summary.true_positive_percent|floatformat:1 }}% of triggers
+          {% else %}
+            Rate unavailable
+          {% endif %}
+        </p>
+      </div>
+
+      <div class="bg-slate-900 p-4">
+        <dt class="flex items-center gap-2 text-xs text-slate-500">
+          <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+          False positives
+        </dt>
+        <dd class="mt-2 text-2xl font-semibold text-slate-100">{{ metric_summary.false_positives }}</dd>
+        <p class="mt-1 text-xs text-slate-500">
+          {% if metric_summary.triggers %}
+            {{ metric_summary.false_positive_percent|floatformat:1 }}% of triggers
+          {% else %}
+            Rate unavailable
+          {% endif %}
+        </p>
+      </div>
+
+      <div class="bg-slate-900 p-4">
+        <dt class="flex items-center gap-2 text-xs text-slate-500">
+          <i class="fa-solid fa-crosshairs" aria-hidden="true"></i>
+          Actionable
+        </dt>
+        <dd class="mt-2 text-2xl font-semibold text-slate-100">{{ metric_summary.actionable }}</dd>
+        <p class="mt-1 text-xs text-slate-500">
+          {% if metric_summary.triggers %}
+            {{ metric_summary.actionable_percent|floatformat:1 }}% of triggers resolved or rejected
+          {% else %}
+            Rate unavailable
+          {% endif %}
+        </p>
+      </div>
+    </dl>
+
+    {% if metric_rows %}
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm">
+          <caption class="sr-only">Efficiency by deployment target</caption>
+          <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th scope="col" class="px-4 py-2">Target</th>
+              <th scope="col" class="px-4 py-2">Triggers</th>
+              <th scope="col" class="px-4 py-2">True pos.</th>
+              <th scope="col" class="px-4 py-2">False pos.</th>
+              <th scope="col" class="px-4 py-2">Resolved</th>
+              <th scope="col" class="px-4 py-2">Rejected</th>
+              <th scope="col" class="px-4 py-2">True positive rate</th>
+              <th scope="col" class="px-4 py-2">False positive rate</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800">
+            {% for row in metric_rows %}
+              <tr>
+                <th scope="row" class="px-4 py-3 text-left font-medium text-slate-200">
+                  {{ row.target.name }}
+                  <span class="mt-1 block text-[10px] uppercase tracking-wide text-slate-500">
+                    {{ row.target.get_environment_display }}
+                  </span>
+                </th>
+                <td class="px-4 py-3 font-mono text-slate-300">{{ row.summary.triggers }}</td>
+                <td class="px-4 py-3 font-mono text-slate-300">{{ row.summary.true_positives }}</td>
+                <td class="px-4 py-3 font-mono text-slate-300">{{ row.summary.false_positives }}</td>
+                <td class="px-4 py-3 font-mono text-slate-300">{{ row.summary.resolved }}</td>
+                <td class="px-4 py-3 font-mono text-slate-300">{{ row.summary.rejected }}</td>
+                <td class="px-4 py-3 text-slate-300">
+                  {% if row.summary.triggers %}
+                    {{ row.summary.true_positive_percent|floatformat:1 }}%
+                  {% else %}
+                    <span class="text-slate-500">—</span>
+                  {% endif %}
+                </td>
+                <td class="px-4 py-3 text-slate-300">
+                  {% if row.summary.triggers %}
+                    {{ row.summary.false_positive_percent|floatformat:1 }}%
+                  {% else %}
+                    <span class="text-slate-500">—</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+
+    <p class="border-t border-slate-800 px-4 py-3 text-xs text-slate-500">
+      {{ metric_summary.samples }} sample{{ metric_summary.samples|pluralize }} since
+      {{ metric_since|date:"Y-m-d" }}. Efficiency is derived from vendor triggers and issue outcomes.
+    </p>
+  {% endif %}
+</section>

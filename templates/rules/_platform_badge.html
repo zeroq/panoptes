@@ -1,0 +1,16 @@
+{% if platform == "wiz" or platform == "wiz_defend" %}
+  <span class="inline-flex items-center gap-2 rounded border border-cyan-800/60 bg-cyan-950/60 px-2 py-1 text-xs font-medium text-cyan-300">
+    <i class="fa-solid fa-cloud" aria-hidden="true"></i>
+    {{ label|default:"Wiz Defend" }}
+  </span>
+{% elif platform == "crowdstrike" %}
+  <span class="inline-flex items-center gap-2 rounded border border-rose-800/60 bg-rose-950/60 px-2 py-1 text-xs font-medium text-rose-300">
+    <i class="fa-solid fa-crow" aria-hidden="true"></i>
+    {{ label|default:"CrowdStrike" }}
+  </span>
+{% else %}
+  <span class="inline-flex items-center gap-2 rounded border border-blue-800/60 bg-blue-950/60 px-2 py-1 text-xs font-medium text-blue-300">
+    <i class="fa-brands fa-google" aria-hidden="true"></i>
+    {{ label|default:"Google SecOps" }}
+  </span>
+{% endif %}

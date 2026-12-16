@@ -6,3 +6,5 @@ channels-redis>=4.2,<5.0
 celery[redis]>=5.4,<6.0
 psycopg[binary]>=3.2,<4.0
 cryptography>=43,<46
+PyYAML>=6.0,<7.0
+httpx>=0.28,<0.30

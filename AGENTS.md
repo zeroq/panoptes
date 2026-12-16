@@ -1,10 +1,11 @@
 # AGENTS.md — Panoptes
 
 ## Current state (read first)
-- Scaffolded: Django 5.2 project under `panoptes/`, settings `dev`/`prod`, Ninja API at `/api/` (`/api/health`), `accounts` app (custom `User` with roles, RBAC decorators/mixins, immutable `AuditLog`), base dark templates, Tailwind, pytest suite.
-- Not built yet: `rules/`, `deployments/`, `connectors/`, `telemetry/`, rule/telemetry models, Celery tasks, Channels consumers.
+- Scaffolded: Django 5.2 project under `panoptes/`, settings `dev`/`prod`, Ninja API at `/api/` (`/api/health`), `accounts` app (custom `User` with roles, RBAC decorators/mixins, immutable `AuditLog`), `rules` app (`Rule`, immutable `RuleVersion` with semver, `RuleException`, publishing services, Git sync via `panoptes_sync_git`, catalog/editor/diff/publish UI at `/rules/`), `connectors` app (`BasePlatformConnector`, typed results/errors, Wiz Defend adapter), `deployments` app (targets, state/history, deploy/rollback/drift Celery tasks, Channels progress consumer, `panoptes_check_drift`), `telemetry` app (immutable `RuleMetricSample`, efficiency collection via `panoptes_collect_metrics`, summary/rate helpers, 30-day efficiency panel on the rule detail page), base dark templates, Tailwind, pytest suite.
+- Remaining hardening: Rules UI test coverage is still being completed (#4); Wiz live-contract verification is tracked in #17; deployment retry/backoff is tracked in #19, and same-target request deduplication in #20.
 - Python target is 3.12+; local `.venv` is Python 3.14. `daphne` is intentionally not installed (`cbor2` has no py3.14 wheel), so `runserver` is WSGI and does not serve WebSockets yet — use an ASGI server before adding Channels consumers.
 - Git repo initialized on `main`; `.env`, `.venv`, `db.sqlite3`, `rules_repo/`, `.cache/` are ignored.
+- **Git object format is SHA-256** (`git rev-parse --show-object-format` → `sha256`), so commit IDs are 64 hex characters, not 40. Never assume SHA-1 length: `RuleVersion.commit_sha` stores up to 64 chars and metadata accepts 7–64 hex characters.
 
 ## Source of truth
 - `STYLEGUIDE.md` — UI/UX source of truth (dark-only palette, keyboard shortcuts, icons, `<dialog>` rules). Follow it; don't re-derive styling.
@@ -31,20 +32,67 @@ ruff check . && ruff format --check .    # lint, then format check
 - **No Node/npm.** Tailwind uses the standalone CLI; `scripts/build_css.sh` downloads the pinned binary to `.cache/`. Re-run it after changing templates/classes. `static/css/app.css` is generated and committed.
 - Dev settings: `panoptes.config.settings.dev` (SQLite). Prod: `panoptes.config.settings.prod` (`DATABASE_URL`, PostgreSQL 16+, requires `DJANGO_SECRET_KEY`).
 - Admin site at `/admin/`; app login at `/accounts/login/` (roles: `admin`, `engineer`, `viewer`). New users default to `viewer`.
-- Planned management commands: `panoptes_sync_git`, `panoptes_check_drift`, `panoptes_collect_metrics` (implement under `panoptes/<app>/management/commands/`).
+- Implemented: `panoptes_sync_git` (Git → DB), `panoptes_check_drift` (queues drift checks), `panoptes_collect_metrics` (queues efficiency collection; `--sync` runs inline).
 
 ## Non-obvious backend rules
 - **DB portability:** no raw SQLite/Postgres-specific SQL; no `ArrayField`/`pg_trgm`/`Distinct ON` without a SQLite-safe fallback. Use ORM `JSONField`/`UUIDField`/`DateTimeField`, timezone-aware (`USE_TZ=True`).
-- **Vendor connectors** (`panoptes/connectors/`) implement `BasePlatformConnector`: `validate_rule`, `deploy_rule`, `set_rule_status`, `fetch_deployed_state`, `fetch_efficiency_metrics`. Return typed results (`ValidationResult`, `DeploymentResult`, `RemoteRuleState`, `RuleMetricPoint`).
+- **Vendor connectors** (`panoptes/connectors/`) implement `BasePlatformConnector`: `validate_rule`, `deploy_rule`, `set_rule_status`, `fetch_deployed_state`, `fetch_efficiency_metrics`. Return typed results (`ValidationResult`, `DeploymentResult`, `RemoteRuleState`, `RuleMetricPoint`). Register adapters with `@register_connector`; resolve with `get_connector(platform, config=..., client=...)`. Always build payloads via `annotate_rule_version` (enforces exactly one metadata marker). Wiz Defend reads `PANOPTES_WIZ_*` and currently handles custom rules only; managed overrides are tracked in #18, live schema verification in #17.
 - **No synchronous vendor calls in request/response cycles** except fast syntax validation (`verifyRule`). Deployments, rollbacks, drift and metric syncs run in Celery; push progress over Django Channels.
-- **Inject Panoptes metadata** into every pushed rule (description/tags): `[panoptes_id:<uuid> | v<version> | commit:<sha>]` — required for telemetry correlation and drift detection.
-- **Immutability:** published `RuleVersion` records never mutate. Any edit (query, metadata, exceptions) creates a new semver-bumped `RuleVersion` + git commit. Rollback creates a new deployment/revert commit; never delete history.
-- **Wiz Defend:** support both custom detection rules and overrides of built-in managed rules (enabled state, issue generation, scope exclusions). Efficiency = correlate triggers with Wiz Issues and their resolution (`RESOLVED` vs `REJECTED`/FP).
+- **Deployments:** `DeploymentTarget` maps a platform to one vendor environment and may only override non-secret connector settings (credentials stay in env). Every deploy/rollback/drift request creates a `Deployment` history row; `DeploymentState` tracks the current version/remote id/drift per target. Rollbacks reference the previous deployment and version; history is never deleted. All state changes write immutable `AuditLog` entries.
+- **Inject Panoptes metadata** into every pushed rule (description/tags): `[panoptes_id:<uuid> | v<version> | commit:<sha>]` — required for telemetry correlation and drift detection. Use `panoptes.rules.metadata.build_metadata` / `annotate_payload` (tag form: `panoptes:<uuid>:v<version>:<sha>`); never hand-format or duplicate the marker.
+- **Immutability:** published `RuleVersion` records never mutate. Create them only via `panoptes.rules.services.create_rule_version` (first version is `0.1.0`, later bumps patch/minor/major); model `save`/`delete` refuse updates and deletes. Any edit (query, metadata, exceptions) should create a new version + git commit. Rollback creates a new deployment/revert commit; never delete history.
+- **Rule repo layout:** `rules/<platform>/<rule-uuid>/rule.yaml` + `query.<ext>` (only `rule.yaml`/`rule.yml` are metadata). `panoptes_sync_git` skips unchanged files, does not delete rules missing from Git yet (#12), and rejects explicit versions not greater than the latest. Git-backed publishes use `panoptes.rules.repository.publish_rule_version` (commit first, then create the DB version with `commit_sha`).
+- **Wiz Defend:** support both custom detection rules and overrides of built-in managed rules (enabled state, issue generation, scope exclusions); managed overrides are not implemented yet (#18). Efficiency = correlate triggers with Wiz Issues and their resolution (`RESOLVED` vs `REJECTED`/FP).
 - **Security:** all state-changing actions write to an immutable `AuditLog` with user attribution. Credentials only via env (Fernet `PANOPTES_ENCRYPTION_KEY` for any DB-stored connector secrets).
-- **Tests:** mock vendor HTTP/GraphQL (`respx`/`unittest.mock`); cover success and error paths (rate limits, invalid YARA-L/Rego/CQL, expired OAuth).
+- **Tests:** mock vendor HTTP/GraphQL (`respx`/`unittest.mock`); cover success and error paths (rate limits, invalid YARA-L/Rego/CQL, expired OAuth). Use a local `respx` MockRouter (`with respx.mock(...) as router:`) and `router.post`; module-level `respx.post` targets the global router and will not match a local context. For Channels consumers, test with `asgiref.testing.ApplicationCommunicator` and `pytest.mark.django_db(transaction=True)`; do not import `channels.testing`, because it eagerly imports missing `daphne`.
 
 ## Frontend rules an agent will otherwise violate
 - Dark mode only; every status/severity needs **text + icon**, never color alone.
 - **Never** use `window.confirm/alert/prompt`. Use styled `<dialog>` with Esc-close, focus trap, focus return. Confirm before LIVE deploy, rollback, disabling active rules, or overwriting drift.
 - HTMX actions must degrade to plain CSRF-protected Django `POST` forms.
 - Full palette, shortcut map, and icon vocabulary: see `STYLEGUIDE.md`.
+
+<!-- gitnexus:start -->
+# GitNexus — Code Intelligence
+
+This project is indexed by GitNexus as **panoptes** (1182 symbols, 2258 relationships, 81 execution flows).
+
+> Index stale? Run `node .gitnexus/run.cjs analyze --index-only` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
+
+## Always Do
+
+- **MUST run impact before editing.** Use `impact({target: "symbolName", direction: "upstream"})` or `node .gitnexus/run.cjs impact "symbolName" --direction upstream --repo .`; report callers, processes, and risk. Never substitute grep for graph analysis.
+- **MUST analyze graph changes before committing.** Use `detect_changes({scope: "all"})` (MCP) or `node .gitnexus/run.cjs detect-changes --scope all --repo .` (CLI fallback). `partial: true` or `truncated: true` is not a clean check — a zero means unseen, not unaffected; re-run it. For regression review: `detect_changes({scope: "compare", base_ref: "main"})` or `node .gitnexus/run.cjs detect-changes --scope compare --base-ref "main" --repo .`.
+- MUST warn on HIGH/CRITICAL `risk` pre-edit; never use `riskSharedAxes` to waive a HIGH/CRITICAL `risk` warning. Compare File/symbol: MCP File omits axes; Graph-RAG expands File.
+- **MUST treat `risk: UNKNOWN` as unresolved, not as low.** An empty caller set is not evidence the symbol is unused — it can also mean the callers are not resolvable by the index (plain-object property access, dynamic dispatch, cross-language calls). `impact` pairs `UNKNOWN` with a `riskNote` saying so. Confirm with a text search before treating the symbol as safe to change or delete; do not proceed on the strength of a zero.
+- **MUST use `query({search_query: "concept"})` for concepts/flows, `context({name: "symbolName"})` for a named symbol, or `impact` for blast radius, on read-only callers, dependencies, imports, or execution flow.** Graph first; text search only for empty/`UNKNOWN`/literals.
+- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
+
+## Never Do
+
+- NEVER edit a function, class, or method before MCP/CLI impact analysis.
+- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis, and never read `UNKNOWN` as an all-clear — it means the walk could not answer, which is the one verdict that requires confirming by other means.
+- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
+- NEVER commit before MCP/CLI graph change analysis.
+
+## Resources
+
+| Resource | Use for |
+| --- | --- |
+| `gitnexus://repo/panoptes/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/panoptes/clusters` | All functional areas |
+| `gitnexus://repo/panoptes/processes` | All execution flows |
+| `gitnexus://repo/panoptes/process/{name}` | Step-by-step execution trace |
+
+## CLI
+
+| Task | Read this skill file |
+| --- | --- |
+| Understand architecture / "How does X work?" | `.claude/skills/gitnexus-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus-debugging/SKILL.md` |
+| Rename / extract / split / refactor | `.claude/skills/gitnexus-refactoring/SKILL.md` |
+| Tools, resources, schema reference | `.claude/skills/gitnexus-guide/SKILL.md` |
+| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus-cli/SKILL.md` |
+
+<!-- gitnexus:end -->

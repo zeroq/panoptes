@@ -1,0 +1,237 @@
+import subprocess
+from io import StringIO
+
+import pytest
+import yaml
+from django.core.management import call_command
+from django.utils.text import slugify
+
+from panoptes.accounts.models import AuditLog
+from panoptes.rules.models import Platform, Rule, Severity
+from panoptes.rules.repository import publish_rule_version, sync_rules
+from panoptes.rules.services import create_rule
+
+pytestmark = pytest.mark.django_db
+
+
+def _git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _commit(repo, message="update"):
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    _git(repo, *identity, "add", "-A")
+    _git(repo, *identity, "commit", "-m", message)
+
+
+def _head(repo):
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+@pytest.fixture
+def rules_repo(tmp_path):
+    repo = tmp_path / "rules_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    return repo
+
+
+def write_rule(
+    repo,
+    *,
+    name="Suspicious Login",
+    platform="crowdstrike",
+    body="event_simpleName=UserLogonFailed",
+    version=None,
+    severity="high",
+    tags=None,
+    exceptions=None,
+    query_file="query.cql",
+    extra=None,
+):
+    rule_dir = repo / "rules" / platform / slugify(name)
+    rule_dir.mkdir(parents=True, exist_ok=True)
+    data = {
+        "name": name,
+        "platform": platform,
+        "severity": severity,
+        "tags": tags or [],
+        "query_file": query_file,
+    }
+    if version is not None:
+        data["version"] = version
+    if exceptions is not None:
+        data["exceptions"] = exceptions
+    if extra:
+        data.update(extra)
+    metadata_path = rule_dir / "rule.yaml"
+    metadata_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if body is not None:
+        (rule_dir / query_file).write_text(body, encoding="utf-8")
+    return metadata_path
+
+
+def test_sync_creates_rule_and_version(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sha = _head(rules_repo)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert result.created == [str(metadata_path)]
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.platform == Platform.CROWDSTRIKE
+    assert rule.severity == Severity.HIGH
+    version = rule.latest_version
+    assert version.semver == "0.1.0"
+    assert version.body == "event_simpleName=UserLogonFailed"
+    assert version.commit_sha == sha
+    assert AuditLog.objects.filter(action="rule.create", target_id=str(rule.pk)).exists()
+    assert AuditLog.objects.filter(action="rule.version_create", target_id=str(version.pk)).exists()
+
+
+def test_sync_is_idempotent(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+
+    sync_rules(repo_path=rules_repo, pull=False)
+    second = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert second.skipped == [str(metadata_path)]
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.versions.count() == 1
+
+
+def test_sync_bumps_patch_when_query_changes(rules_repo):
+    write_rule(rules_repo)
+    _commit(rules_repo, "initial")
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    write_rule(rules_repo, body="event_simpleName=UserLogonFailed AND count > 5")
+    _commit(rules_repo, "tune")
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert len(result.updated) == 1
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.versions.count() == 2
+    assert rule.latest_version.semver == "0.1.1"
+    assert "count > 5" in rule.latest_version.body
+
+
+def test_sync_uses_explicit_version(rules_repo):
+    write_rule(rules_repo, version="1.2.3")
+    _commit(rules_repo)
+
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    version = Rule.objects.get(name="Suspicious Login").latest_version
+    assert version.semver == "1.2.3"
+
+
+def test_sync_rejects_version_downgrade(rules_repo):
+    write_rule(rules_repo, version="1.0.0")
+    _commit(rules_repo, "initial")
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    write_rule(rules_repo, version="0.9.0", body="changed query")
+    _commit(rules_repo, "bad downgrade")
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert len(result.errors) == 1
+    assert "must be greater" in result.errors[0]
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.versions.count() == 1
+    assert rule.latest_version.semver == "1.0.0"
+
+
+def test_query_file_cannot_escape_repository(rules_repo):
+    write_rule(rules_repo, query_file="../../../../outside.cql", body=None)
+    _commit(rules_repo)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert len(result.errors) == 1
+    assert "escapes repository" in result.errors[0]
+    assert Rule.objects.count() == 0
+
+
+def test_invalid_metadata_is_reported(rules_repo):
+    metadata_path = rules_repo / "rules" / "broken" / "rule.yaml"
+    metadata_path.parent.mkdir(parents=True)
+    metadata_path.write_text("name: Missing Platform\n", encoding="utf-8")
+    _commit(rules_repo)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert len(result.errors) == 1
+    assert "requires name and platform" in result.errors[0]
+    assert Rule.objects.count() == 0
+
+
+def test_sync_maps_owner(rules_repo, engineer_user):
+    write_rule(rules_repo, extra={"owner": "engineer"})
+    _commit(rules_repo)
+
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.owner == engineer_user
+
+
+def test_publish_rule_version_commits_to_git(rules_repo):
+    rule = create_rule(
+        name="Wiz Process Rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+
+    version = publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+        change_summary="Initial publish",
+    )
+
+    assert version.semver == "0.1.0"
+    assert version.commit_sha == _head(rules_repo)
+    metadata_path = rules_repo / "rules" / "wiz_defend" / str(rule.pk) / "rule.yaml"
+    assert metadata_path.exists()
+    data = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    assert data["id"] == str(rule.pk)
+    assert data["version"] == "0.1.0"
+    assert data["query_file"] == "query.cql"
+
+    second = publish_rule_version(
+        rule=rule,
+        body="process.name = 'wget'",
+        bump="minor",
+        repo_path=rules_repo,
+    )
+
+    assert second.semver == "0.2.0"
+    assert second.commit_sha == _head(rules_repo)
+    assert second.commit_sha != version.commit_sha
+    assert rule.versions.count() == 2
+
+
+def test_sync_command_reports_summary(rules_repo):
+    write_rule(rules_repo)
+    _commit(rules_repo)
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        stdout=stdout,
+    )
+
+    output = stdout.getvalue()
+    assert "created: 1" in output
+    assert "updated: 0" in output
+    assert Rule.objects.count() == 1

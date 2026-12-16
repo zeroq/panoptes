@@ -1,0 +1,30 @@
+{% if deployment %}
+  <div
+    class="rounded-md border border-indigo-800/60 bg-indigo-950/40 p-3"
+    data-deployment-progress
+    data-deployment-id="{{ deployment.pk }}"
+    data-deployment-status="{{ deployment.status }}"
+  >
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <p class="flex items-center gap-2 text-sm text-indigo-200">
+        <i class="fa-solid fa-arrows-rotate animate-spin" aria-hidden="true"></i>
+        <span data-deployment-progress-label>{{ deployment.get_status_display }}</span>
+        <span class="text-indigo-300/70">
+          {{ deployment.get_action_display }} v{{ deployment.rule_version.semver }} → {{ deployment.target.name }}
+        </span>
+      </p>
+      <a
+        href="{% url 'deployments:detail' deployment.pk %}"
+        class="text-xs text-indigo-300 hover:text-indigo-200"
+      >
+        View job
+      </a>
+    </div>
+    <p class="mt-1 text-xs text-indigo-300/80" data-deployment-progress-message aria-live="polite">
+      {{ deployment.message|default:"Waiting for worker…" }}
+    </p>
+    <p class="mt-1 hidden text-xs text-amber-300" data-deployment-progress-error>
+      Live updates are unavailable. Refresh to check the latest status.
+    </p>
+  </div>
+{% endif %}

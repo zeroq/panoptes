@@ -1,0 +1,16 @@
+{% if status == "published" %}
+  <span class="inline-flex items-center gap-2 rounded border border-emerald-700/50 bg-emerald-950/70 px-2 py-1 text-xs font-medium text-emerald-300">
+    <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+    PUBLISHED
+  </span>
+{% elif status == "archived" %}
+  <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs font-medium text-slate-400">
+    <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
+    ARCHIVED
+  </span>
+{% else %}
+  <span class="inline-flex items-center gap-2 rounded border border-indigo-700/50 bg-indigo-950/70 px-2 py-1 text-xs font-medium text-indigo-300">
+    <i class="fa-solid fa-pen-ruler" aria-hidden="true"></i>
+    DRAFT
+  </span>
+{% endif %}

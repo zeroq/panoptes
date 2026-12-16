@@ -24,6 +24,7 @@
           </a>
           <div class="flex items-center gap-4 text-sm text-slate-300">
             <a href="{% url 'dashboard' %}" class="hover:text-white">Dashboard</a>
+            <a href="{% url 'rules:list' %}" class="hover:text-white">Rules</a>
             {% if user.role == "admin" %}
               <a href="{% url 'accounts:user_list' %}" class="hover:text-white">Users</a>
               <a href="{% url 'accounts:audit_list' %}" class="hover:text-white">Audit log</a>
@@ -120,13 +121,26 @@
           <dt class="font-mono text-slate-400">?</dt>
           <dd class="text-slate-300">Open this cheat sheet</dd>
           <dt class="font-mono text-slate-400">Esc</dt>
-          <dd class="text-slate-300">Close dialogs</dd>
+          <dd class="text-slate-300">Close dialogs or clear the rule search</dd>
+          <dt class="font-mono text-slate-400">/</dt>
+          <dd class="text-slate-300">Focus the rule search</dd>
+          <dt class="font-mono text-slate-400">J / K</dt>
+          <dd class="text-slate-300">Move down / up through rule rows</dd>
+          <dt class="font-mono text-slate-400">Enter</dt>
+          <dd class="text-slate-300">Open the selected rule</dd>
+          <dt class="font-mono text-slate-400">E</dt>
+          <dd class="text-slate-300">Focus the rule query editor</dd>
+          <dt class="font-mono text-slate-400">Cmd/Ctrl + Enter</dt>
+          <dd class="text-slate-300">Validate the current rule query</dd>
+          <dt class="font-mono text-slate-400">Cmd/Ctrl + S</dt>
+          <dd class="text-slate-300">Open Publish New Version</dd>
           <dt class="font-mono text-slate-400">Cmd/Ctrl + K</dt>
           <dd class="text-slate-300">Command palette (coming soon)</dd>
         </dl>
       </div>
     </dialog>
 
+    <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
     <script src="{% static 'js/app.js' %}"></script>
     {% block scripts %}{% endblock %}
   </body>

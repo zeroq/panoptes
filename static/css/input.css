@@ -6,4 +6,8 @@
   :root {
     color-scheme: dark;
   }
+
+  .errorlist {
+    @apply mt-1 list-none space-y-1 p-0 text-xs text-red-300;
+  }
 }

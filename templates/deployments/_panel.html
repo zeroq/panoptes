@@ -1,0 +1,203 @@
+{% load static %}
+<section id="deployments" class="rounded-lg border border-slate-700 bg-slate-900">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+    <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+      <i class="fa-solid fa-rocket text-indigo-400" aria-hidden="true"></i>
+      Deployments
+    </h2>
+    {% if user.is_staff %}
+      <a
+        href="{% url 'admin:deployments_deploymenttarget_changelist' %}"
+        class="text-xs text-slate-400 hover:text-white"
+      >
+        Manage targets
+      </a>
+    {% endif %}
+  </div>
+
+  {% if latest_deployment and not latest_deployment.is_terminal %}
+    <div class="border-b border-slate-800 p-4">
+      {% include "deployments/_progress.html" with deployment=latest_deployment %}
+    </div>
+  {% endif %}
+
+  {% if not has_deployment_targets %}
+    <div class="p-4 text-sm text-slate-500">
+      <p class="flex items-center gap-2">
+        <i class="fa-solid fa-plug-circle-xmark" aria-hidden="true"></i>
+        No active deployment target is mapped to this platform.
+      </p>
+      {% if user.is_staff %}
+        <a href="{% url 'admin:deployments_deploymenttarget_add' %}" class="mt-2 inline-flex text-xs text-indigo-400 hover:text-indigo-300">
+          Add a deployment target
+        </a>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="divide-y divide-slate-800">
+      {% for row in deployment_rows %}
+        <article class="space-y-3 p-4">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 class="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-200">
+                {{ row.target.name }}
+                <span class="rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] uppercase tracking-wide text-slate-400">
+                  {{ row.target.get_environment_display }}
+                </span>
+                {% if row.state %}
+                  {% include "deployments/_status_badge.html" with status=row.state.status %}
+                {% else %}
+                  <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800/60 px-2 py-1 text-xs text-slate-400">
+                    <i class="fa-solid fa-circle-minus" aria-hidden="true"></i>
+                    NOT DEPLOYED
+                  </span>
+                {% endif %}
+              </h3>
+              <p class="mt-1 text-xs text-slate-500">
+                {% if row.state and row.state.current_version %}
+                  Live version
+                  <span class="font-mono text-slate-300">v{{ row.state.current_version.semver }}</span>
+                  {% if row.state.last_deployed_at %}
+                    · deployed {{ row.state.last_deployed_at|date:"Y-m-d H:i" }}
+                  {% endif %}
+                {% else %}
+                  No deployment state yet.
+                {% endif %}
+              </p>
+              {% if row.state and row.state.remote_id %}
+                <p class="mt-1 break-all font-mono text-xs text-slate-500">remote {{ row.state.remote_id }}</p>
+              {% endif %}
+              {% if row.state and row.state.last_error %}
+                <p class="mt-2 flex items-start gap-2 rounded border border-red-800/60 bg-red-950/40 p-2 text-xs text-red-300">
+                  <i class="fa-solid fa-circle-xmark mt-0.5" aria-hidden="true"></i>
+                  {{ row.state.last_error }}
+                </p>
+              {% endif %}
+            </div>
+            {% if row.state and row.state.last_checked_at %}
+              <p class="text-right text-xs text-slate-500">
+                Drift checked<br />
+                <span class="text-slate-400">{{ row.state.last_checked_at|date:"Y-m-d H:i" }}</span>
+              </p>
+            {% endif %}
+          </div>
+
+          {% if row.state and row.state.drift_detected %}
+            <div class="rounded-md border border-amber-700/60 bg-amber-950/40 p-3">
+              <p class="flex items-center gap-2 text-sm font-medium text-amber-200">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                Vendor drift detected
+              </p>
+              <ul class="mt-2 space-y-2 text-xs">
+                {% for difference in row.state.drift_differences %}
+                  <li class="rounded border border-amber-900/60 bg-slate-950/40 p-2">
+                    <p class="font-mono text-amber-300">{{ difference.field }}</p>
+                    <p class="mt-1 text-slate-400">
+                      <span class="text-slate-500">expected</span>
+                      <span class="ml-1 break-all font-mono text-emerald-300">{{ difference.expected }}</span>
+                    </p>
+                    <p class="mt-1 text-slate-400">
+                      <span class="text-slate-500">actual</span>
+                      <span class="ml-1 break-all font-mono text-red-300">{{ difference.actual }}</span>
+                    </p>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+
+          {% if row.state.status != "running" and row.state.status != "pending" %}
+            <div class="flex flex-wrap items-end gap-2">
+              {% if can_publish and latest_version %}
+                <form
+                  method="post"
+                  action="{% url 'deployments:deploy' rule.pk %}"
+                  {% if row.target.is_production %}
+                    data-confirm="Deploy v{{ latest_version.semver }} to LIVE target {{ row.target.name }}?"
+                  {% endif %}
+                >
+                  {% csrf_token %}
+                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                  <input type="hidden" name="version_id" value="{{ latest_version.pk }}" />
+                  <button
+                    type="submit"
+                    class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                  >
+                    <i class="fa-solid fa-rocket" aria-hidden="true"></i>
+                    Deploy v{{ latest_version.semver }}
+                  </button>
+                </form>
+              {% endif %}
+
+              {% if can_publish and row.state.remote_id %}
+                <form method="post" action="{% url 'deployments:drift' rule.pk %}">
+                  {% csrf_token %}
+                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                  <button
+                    type="submit"
+                    class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                  >
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    Check drift
+                  </button>
+                </form>
+              {% endif %}
+
+              {% if can_publish and row.state.drift_detected and row.state.current_version_id %}
+                <form
+                  method="post"
+                  action="{% url 'deployments:deploy' rule.pk %}"
+                  data-confirm="Overwrite drift on {{ row.target.name }} with v{{ row.state.current_version.semver }}?"
+                >
+                  {% csrf_token %}
+                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                  <input type="hidden" name="version_id" value="{{ row.state.current_version_id }}" />
+                  <input type="hidden" name="overwrite" value="1" />
+                  <button
+                    type="submit"
+                    class="inline-flex items-center gap-2 rounded-md border border-amber-700/60 bg-amber-950/60 px-3 py-2 text-sm text-amber-200 hover:bg-amber-900/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  >
+                    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                    Overwrite drift
+                  </button>
+                </form>
+              {% endif %}
+
+              {% if can_publish and row.state.current_version and versions|length > 1 %}
+                <form
+                  method="post"
+                  action="{% url 'deployments:rollback' rule.pk %}"
+                  class="flex items-end gap-2"
+                  data-confirm="Roll back {{ rule.name }} on {{ row.target.name }}?"
+                >
+                  {% csrf_token %}
+                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                  <label class="text-xs text-slate-500">
+                    Rollback to
+                    <select
+                      name="version_id"
+                      class="mt-1 block rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    >
+                      {% for version in versions %}
+                        {% if version.pk != row.state.current_version_id %}
+                          <option value="{{ version.pk }}">v{{ version.semver }} · {{ version.created_at|date:"Y-m-d" }}</option>
+                        {% endif %}
+                      {% endfor %}
+                    </select>
+                  </label>
+                  <button
+                    type="submit"
+                    class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                  >
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                    Rollback
+                  </button>
+                </form>
+              {% endif %}
+            </div>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </div>
+  {% endif %}
+</section>

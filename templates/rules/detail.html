@@ -1,0 +1,383 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ rule.name }} · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <nav class="text-sm text-slate-500" aria-label="Breadcrumb">
+      <a href="{% url 'rules:list' %}" class="hover:text-white">Rules</a>
+      <span class="mx-2 text-slate-700">/</span>
+      <span class="text-slate-300">{{ rule.name }}</span>
+    </nav>
+
+    <header class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-semibold">{{ rule.name }}</h1>
+        <p class="mt-1 max-w-3xl text-sm text-slate-400">
+          {{ rule.description|default:"No description." }}
+        </p>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          {% include "rules/_platform_badge.html" with platform=rule.platform label=rule.get_platform_display %}
+          {% include "rules/_severity_badge.html" with severity=rule.severity %}
+          {% include "rules/_status_badge.html" with status=rule.status %}
+          {% for tag in rule.tags %}
+            <span class="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-xs text-slate-400">
+              {{ tag }}
+            </span>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="text-right text-xs text-slate-500">
+        <p>Owner <span class="text-slate-300">{{ rule.owner.username|default:"Unassigned" }}</span></p>
+        <p class="mt-1">Updated {{ rule.updated_at|date:"Y-m-d H:i" }}</p>
+        {% if not can_publish %}
+          <p class="mt-2 inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-slate-400">
+            <i class="fa-solid fa-lock" aria-hidden="true"></i>
+            Read-only
+          </p>
+        {% endif %}
+      </div>
+    </header>
+
+    {% include "deployments/_panel.html" %}
+    {% include "telemetry/_efficiency.html" %}
+
+    <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <div class="space-y-6">
+        <form
+          id="rule-draft-form"
+          method="post"
+          action="{% url 'rules:validate' rule.pk %}"
+          class="space-y-3"
+        >
+          {% csrf_token %}
+          <div class="overflow-hidden rounded-lg border border-slate-700 bg-slate-900">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+              <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+                <i class="fa-solid fa-code text-indigo-400" aria-hidden="true"></i>
+                Query
+                <span class="font-mono text-xs text-slate-500">.{{ query_extension }}</span>
+              </h2>
+              <div class="flex items-center gap-3 text-xs text-slate-500">
+                <span class="hidden sm:inline">
+                  <kbd class="font-mono text-slate-400">E</kbd> focus
+                </span>
+                <span class="hidden sm:inline">
+                  <kbd class="font-mono text-slate-400">Cmd/Ctrl + Enter</kbd> validate
+                </span>
+                {% if can_publish %}
+                  <span class="hidden sm:inline">
+                    <kbd class="font-mono text-slate-400">Cmd/Ctrl + S</kbd> publish
+                  </span>
+                {% endif %}
+              </div>
+            </div>
+            <textarea
+              id="query-source"
+              name="body"
+              spellcheck="false"
+              aria-label="Rule query"
+              class="block min-h-[32rem] w-full resize-y border-0 bg-slate-950 px-4 py-3 font-mono text-xs leading-5 text-slate-200 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-400"
+              {% if not can_publish %}readonly{% endif %}
+            >{{ draft_body }}</textarea>
+            <div
+              id="query-editor"
+              class="hidden h-[32rem] w-full"
+              data-query-editor
+              data-language="{{ query_language }}"
+              data-readonly="{% if can_publish %}false{% else %}true{% endif %}"
+              aria-label="Rule query editor"
+            ></div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              formaction="{% url 'rules:validate' rule.pk %}"
+              data-validate
+              hx-post="{% url 'rules:validate' rule.pk %}"
+              hx-target="#validation-panel"
+              hx-swap="innerHTML"
+              hx-include="closest form"
+              class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            >
+              <i class="fa-solid fa-vial-circle-check" aria-hidden="true"></i>
+              Validate
+            </button>
+            <button
+              type="submit"
+              formaction="{% url 'rules:diff' rule.pk %}"
+              data-diff
+              hx-post="{% url 'rules:diff' rule.pk %}"
+              hx-target="#diff-panel"
+              hx-swap="innerHTML"
+              hx-include="closest form"
+              class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+            >
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i>
+              Preview diff
+            </button>
+            {% if can_publish %}
+              <button
+                type="button"
+                data-publish-open
+                class="ml-auto inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+              >
+                <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+                Publish new version
+              </button>
+            {% endif %}
+          </div>
+        </form>
+
+        <div id="validation-panel" aria-live="polite">
+          {% if validation %}
+            {% include "rules/_validation.html" %}
+          {% else %}
+            <div class="rounded-lg border border-dashed border-slate-700 bg-slate-900/50 p-4">
+              <h3 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+                <i class="fa-solid fa-vial-circle-check text-slate-500" aria-hidden="true"></i>
+                Local validation
+              </h3>
+              <p class="mt-1 text-sm text-slate-500">
+                Run validation to check for empty queries, unterminated strings, comments, and
+                unbalanced delimiters.
+              </p>
+            </div>
+          {% endif %}
+        </div>
+
+        <div id="diff-panel">
+          {% include "rules/_diff.html" %}
+        </div>
+      </div>
+
+      <aside class="space-y-6">
+        <section class="rounded-lg border border-slate-700 bg-slate-900">
+          <div class="border-b border-slate-800 px-4 py-3">
+            <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+              <i class="fa-solid fa-code-branch text-indigo-400" aria-hidden="true"></i>
+              Latest version
+            </h2>
+          </div>
+          {% if latest_version %}
+            <div class="space-y-3 p-4 text-sm">
+              <p class="font-mono text-lg text-slate-100">v{{ latest_version.semver }}</p>
+              <dl class="space-y-2 text-xs">
+                <div>
+                  <dt class="text-slate-500">Author</dt>
+                  <dd class="text-slate-300">{{ latest_version.author.username|default:"system" }}</dd>
+                </div>
+                <div>
+                  <dt class="text-slate-500">Commit</dt>
+                  <dd class="break-all font-mono text-slate-300">
+                    {{ latest_version.commit_sha|default:"—" }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-slate-500">Summary</dt>
+                  <dd class="text-slate-300">{{ latest_version.change_summary|default:"—" }}</dd>
+                </div>
+                <div>
+                  <dt class="text-slate-500">Exceptions</dt>
+                  <dd class="text-slate-300">{{ latest_version.exceptions.count }}</dd>
+                </div>
+              </dl>
+              <a
+                href="{% url 'rules:version' rule.pk latest_version.semver %}"
+                class="inline-flex items-center gap-2 text-xs text-indigo-400 hover:text-indigo-300"
+              >
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                Inspect version
+              </a>
+            </div>
+          {% else %}
+            <p class="p-4 text-sm text-slate-500">No versions published yet.</p>
+          {% endif %}
+        </section>
+
+        <section class="rounded-lg border border-slate-700 bg-slate-900">
+          <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+            <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+              <i class="fa-solid fa-clock-rotate-left text-slate-500" aria-hidden="true"></i>
+              History
+            </h2>
+            <span class="font-mono text-xs text-slate-500">{{ versions|length }}</span>
+          </div>
+          <ol class="max-h-96 divide-y divide-slate-800 overflow-y-auto">
+            {% for version in versions %}
+              <li>
+                <a
+                  href="{% url 'rules:version' rule.pk version.semver %}"
+                  class="flex items-start justify-between gap-2 px-4 py-3 hover:bg-slate-800/50"
+                >
+                  <span>
+                    <span class="font-mono text-sm text-slate-200">v{{ version.semver }}</span>
+                    {% if version == latest_version %}
+                      <span class="ml-1 rounded bg-indigo-950 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-indigo-300">
+                        latest
+                      </span>
+                    {% endif %}
+                    <span class="mt-1 block text-xs text-slate-500">
+                      {{ version.change_summary|default:"No change summary" }}
+                    </span>
+                  </span>
+                  <span class="whitespace-nowrap text-right text-xs text-slate-500">
+                    {{ version.created_at|date:"Y-m-d" }}
+                    <span class="mt-1 block">{{ version.author.username|default:"system" }}</span>
+                  </span>
+                </a>
+              </li>
+            {% empty %}
+              <li class="px-4 py-8 text-center text-sm text-slate-500">No versions yet.</li>
+            {% endfor %}
+          </ol>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  {% if can_publish %}
+    <dialog
+      id="publish-dialog"
+      class="w-full max-w-lg rounded-lg border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 backdrop:backdrop-blur-xs"
+      {% if publish_form.errors %}data-auto-open="true"{% endif %}
+    >
+      <form id="publish-form" method="post" action="{% url 'rules:publish' rule.pk %}" class="p-5">
+        {% csrf_token %}
+        {{ publish_form.body }}
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="flex items-center gap-2 text-lg font-semibold">
+              <i class="fa-solid fa-code-commit text-indigo-400" aria-hidden="true"></i>
+              Publish new version
+            </h2>
+            <p class="mt-1 text-sm text-slate-400">
+              Commits the query to Git, then creates an immutable rule version.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-dialog-close="publish-dialog"
+            aria-label="Close publish dialog"
+            class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        {% if publish_form.errors %}
+          <div class="mt-4 rounded border border-red-700/60 bg-red-950/70 p-3 text-sm text-red-200" role="alert">
+            <p class="flex items-center gap-2 font-medium text-red-300">
+              <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+              Could not publish
+            </p>
+            {{ publish_form.non_field_errors }}
+            {{ publish_form.body.errors }}
+            {{ publish_form.bump.errors }}
+            {{ publish_form.change_summary.errors }}
+          </div>
+        {% endif %}
+
+        <div class="mt-4 space-y-4">
+          <div>
+            <label for="{{ publish_form.bump.id_for_label }}" class="block text-sm text-slate-300">
+              {{ publish_form.bump.label }}
+            </label>
+            <p class="mt-1 text-xs text-slate-500">
+              Current version:
+              <span class="font-mono">{% if latest_version %}v{{ latest_version.semver }}{% else %}none{% endif %}</span>
+            </p>
+            <div class="mt-2">{{ publish_form.bump }}</div>
+          </div>
+          <div>
+            <label for="{{ publish_form.change_summary.id_for_label }}" class="block text-sm text-slate-300">
+              {{ publish_form.change_summary.label }}
+            </label>
+            <div class="mt-2">{{ publish_form.change_summary }}</div>
+          </div>
+        </div>
+
+        <p class="mt-4 flex items-start gap-2 rounded border border-amber-700/60 bg-amber-950/60 p-3 text-xs text-amber-200">
+          <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
+          This action writes a Git commit and cannot be undone. A rollback creates another version.
+        </p>
+
+        <div class="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            data-dialog-close="publish-dialog"
+            class="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+            Publish version
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <noscript>
+      <section class="mt-6 rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <h2 class="flex items-center gap-2 text-lg font-semibold">
+          <i class="fa-solid fa-code-commit text-indigo-400" aria-hidden="true"></i>
+          Publish without JavaScript
+        </h2>
+        <form method="post" action="{% url 'rules:publish' rule.pk %}" class="mt-4 space-y-4">
+          {% csrf_token %}
+          <div>
+            <label for="fallback-body" class="block text-sm text-slate-300">Query</label>
+            <textarea
+              id="fallback-body"
+              name="body"
+              rows="16"
+              class="mt-2 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            >{{ draft_body }}</textarea>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="fallback-bump" class="block text-sm text-slate-300">Version bump</label>
+              <select
+                id="fallback-bump"
+                name="bump"
+                class="mt-2 w-full rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100"
+              >
+                {% for value, label in publish_form.fields.bump.choices %}
+                  <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div>
+              <label for="fallback-summary" class="block text-sm text-slate-300">Change summary</label>
+              <textarea
+                id="fallback-summary"
+                name="change_summary"
+                rows="2"
+                class="mt-2 w-full rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-100"
+              ></textarea>
+            </div>
+          </div>
+          <button
+            type="submit"
+            class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+          >
+            <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+            Publish version
+          </button>
+        </form>
+      </section>
+    </noscript>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+  <script src="{% static 'js/rules.js' %}"></script>
+  <script src="{% static 'js/deployments.js' %}" defer></script>
+{% endblock %}

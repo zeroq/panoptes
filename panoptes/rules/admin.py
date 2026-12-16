@@ -1,0 +1,50 @@
+from django.contrib import admin
+
+from panoptes.rules.models import Rule, RuleException, RuleVersion
+
+
+@admin.register(Rule)
+class RuleAdmin(admin.ModelAdmin):
+    list_display = ("name", "platform", "severity", "status", "owner", "updated_at")
+    list_filter = ("platform", "severity", "status")
+    search_fields = ("name", "description")
+    readonly_fields = ("id", "created_at", "updated_at")
+    date_hierarchy = "created_at"
+
+
+@admin.register(RuleVersion)
+class RuleVersionAdmin(admin.ModelAdmin):
+    list_display = ("rule", "version_label", "author", "created_at", "commit_sha")
+    list_filter = ("rule__platform",)
+    search_fields = ("rule__name", "change_summary", "commit_sha")
+    readonly_fields = [field.name for field in RuleVersion._meta.fields]
+
+    @admin.display(description="Version", ordering="-major")
+    def version_label(self, obj):
+        return obj.semver
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(RuleException)
+class RuleExceptionAdmin(admin.ModelAdmin):
+    list_display = ("name", "kind", "rule_version", "created_at")
+    list_filter = ("kind",)
+    search_fields = ("name", "expression", "rule_version__rule__name")
+    readonly_fields = [field.name for field in RuleException._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

@@ -1,0 +1,54 @@
+from django.core.management.base import BaseCommand, CommandError
+
+from panoptes.rules.repository import sync_rules
+
+
+class Command(BaseCommand):
+    help = "Sync detection rules from the Git-backed rules repository into the database."
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--repo-path",
+            default=None,
+            help="Local clone path (defaults to PANOPTES_RULES_LOCAL_PATH).",
+        )
+        parser.add_argument(
+            "--remote-url",
+            default=None,
+            help="Git remote URL (defaults to PANOPTES_RULES_GIT_URL).",
+        )
+        parser.add_argument(
+            "--branch",
+            default=None,
+            help="Git branch (defaults to PANOPTES_RULES_GIT_BRANCH).",
+        )
+        parser.add_argument(
+            "--no-pull",
+            action="store_true",
+            help="Skip fetching/pulling the remote before syncing.",
+        )
+        parser.add_argument(
+            "--rules-subdir",
+            default="rules",
+            help="Directory inside the repository that contains rule metadata (default: rules).",
+        )
+
+    def handle(self, *args, **options):
+        try:
+            result = sync_rules(
+                repo_path=options["repo_path"],
+                remote_url=options["remote_url"],
+                branch=options["branch"],
+                pull=not options["no_pull"],
+                rules_subdir=options["rules_subdir"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise CommandError(str(exc)) from exc
+
+        for label in ("created", "updated", "skipped"):
+            self.stdout.write(f"{label}: {len(getattr(result, label))}")
+        for error in result.errors:
+            self.stderr.write(f"error: {error}")
+
+        if result.errors:
+            raise CommandError(f"{len(result.errors)} rule(s) failed to sync")
