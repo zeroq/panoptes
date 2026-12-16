@@ -7,6 +7,7 @@ import time
 from django.db import IntegrityError, OperationalError, transaction
 
 from panoptes.accounts.audit import record_audit
+from panoptes.accounts.models import AuditLog
 from panoptes.rules.models import (
     Rule,
     RuleException,
@@ -27,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 
 class VersionConflict(ValueError):
+    pass
+
+
+class ArchivedRuleError(ValueError):
     pass
 
 
@@ -210,5 +215,61 @@ def set_rule_status(*, rule: Rule, status: str, actor=None) -> Rule:
         "rule.status_change",
         target=rule,
         metadata={"status": status_choice.value},
+    )
+    return rule
+
+
+def _last_archived_status(rule: Rule) -> str:
+    entry = (
+        AuditLog.objects.filter(
+            action="rule.archive",
+            target_type=rule._meta.label_lower,
+            target_id=str(rule.pk),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    candidate = (entry.metadata or {}).get("previous_status") if entry else None
+    valid = {choice.value for choice in RuleStatus if choice != RuleStatus.ARCHIVED}
+    if candidate in valid:
+        return candidate
+    return RuleStatus.DRAFT.value
+
+
+@transaction.atomic
+def archive_rule(*, rule: Rule, actor=None) -> Rule:
+    """Soft-delete a rule; history and versions stay intact."""
+    if rule.status == RuleStatus.ARCHIVED:
+        return rule
+    previous_status = str(rule.status)
+    rule.status = RuleStatus.ARCHIVED
+    rule.save(update_fields=["status", "updated_at"])
+    record_audit(
+        actor,
+        "rule.archive",
+        target=rule,
+        metadata={"previous_status": previous_status},
+    )
+    return rule
+
+
+@transaction.atomic
+def restore_rule(*, rule: Rule, actor=None, status: str | None = None) -> Rule:
+    """Restore an archived rule to its pre-archive status (or an explicit one)."""
+    if rule.status != RuleStatus.ARCHIVED:
+        return rule
+    target = RuleStatus(status) if status is not None else RuleStatus(_last_archived_status(rule))
+    if target == RuleStatus.ARCHIVED:
+        raise ValueError("Cannot restore a rule to the archived status")
+    rule.status = target
+    rule.save(update_fields=["status", "updated_at"])
+    record_audit(
+        actor,
+        "rule.restore",
+        target=rule,
+        metadata={
+            "status": target.value,
+            "previous_status": RuleStatus.ARCHIVED.value,
+        },
     )
     return rule

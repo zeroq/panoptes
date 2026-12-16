@@ -65,6 +65,13 @@
     metadataDialog.showModal();
   }
 
+  const archiveDialog = document.getElementById("archive-dialog");
+  document.querySelectorAll("[data-archive-open]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (archiveDialog && !archiveDialog.open) archiveDialog.showModal();
+    });
+  });
+
   if (source && editorHost && window.require) {
     window.require.config({
       paths: {

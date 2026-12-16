@@ -11,11 +11,15 @@ from panoptes.rules.models import (
     RuleVersion,
     Severity,
 )
+from panoptes.rules.repository import publish_rule_version, update_rule_metadata
 from panoptes.rules.services import (
     VERSION_RETRY_ATTEMPTS,
+    ArchivedRuleError,
     VersionConflict,
+    archive_rule,
     create_rule,
     create_rule_version,
+    restore_rule,
     set_rule_status,
 )
 
@@ -339,3 +343,169 @@ def test_publish_view_displays_version_conflict(rule, engineer_user, client, mon
     assert response.status_code == 400
     assert b"published concurrently" in response.content
     assert b"Reload the rule" in response.content
+
+
+@pytest.mark.django_db
+def test_archive_rule_sets_status_and_audits(rule, engineer_user):
+    archive_rule(rule=rule, actor=engineer_user)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.ARCHIVED
+    audit = AuditLog.objects.get(action="rule.archive", target_id=str(rule.pk))
+    assert audit.actor == engineer_user
+    assert audit.metadata["previous_status"] == RuleStatus.DRAFT.value
+
+
+@pytest.mark.django_db
+def test_archive_rule_is_idempotent(rule, engineer_user):
+    archive_rule(rule=rule, actor=engineer_user)
+    archive_rule(rule=rule, actor=engineer_user)
+
+    assert AuditLog.objects.filter(action="rule.archive").count() == 1
+
+
+@pytest.mark.django_db
+def test_restore_rule_returns_to_previous_status(rule, engineer_user):
+    set_rule_status(rule=rule, status=RuleStatus.PUBLISHED, actor=engineer_user)
+    archive_rule(rule=rule, actor=engineer_user)
+
+    restore_rule(rule=rule, actor=engineer_user)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.PUBLISHED
+    audit = AuditLog.objects.get(action="rule.restore", target_id=str(rule.pk))
+    assert audit.metadata == {"status": RuleStatus.PUBLISHED.value, "previous_status": "archived"}
+
+
+@pytest.mark.django_db
+def test_restore_rule_defaults_to_draft_without_archive_audit(rule, engineer_user):
+    Rule.objects.filter(pk=rule.pk).update(status=RuleStatus.ARCHIVED)
+    archived = Rule.objects.get(pk=rule.pk)
+
+    restore_rule(rule=archived, actor=engineer_user)
+
+    archived.refresh_from_db()
+    assert archived.status == RuleStatus.DRAFT
+
+
+@pytest.mark.django_db
+def test_archived_rule_cannot_be_published(rule, engineer_user, rule_repo):
+    create_rule_version(rule=rule, body="event_simpleName=UserLogonFailed", author=engineer_user)
+    archive_rule(rule=rule, actor=engineer_user)
+
+    with pytest.raises(ArchivedRuleError, match="Restore the rule first"):
+        publish_rule_version(rule=rule, body="event_simpleName=UserLogonFailed")
+
+    assert rule.versions.count() == 1
+
+
+@pytest.mark.django_db
+def test_archived_rule_metadata_is_blocked(rule, engineer_user):
+    archive_rule(rule=rule, actor=engineer_user)
+
+    with pytest.raises(ArchivedRuleError, match="Restore the rule first"):
+        update_rule_metadata(rule=rule, name="Renamed")
+
+    rule.refresh_from_db()
+    assert rule.name == "Suspicious Login"
+
+
+@pytest.mark.django_db
+def test_archive_view_sets_status(rule, engineer_user, client):
+    client.force_login(engineer_user)
+
+    response = client.post(reverse("rules:archive", args=[rule.pk]))
+
+    assert response.status_code == 302
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.ARCHIVED
+    assert AuditLog.objects.filter(action="rule.archive", target_id=str(rule.pk)).exists()
+
+
+@pytest.mark.django_db
+def test_archive_view_requires_engineer(rule, viewer_user, client):
+    client.force_login(viewer_user)
+
+    response = client.post(reverse("rules:archive", args=[rule.pk]))
+
+    assert response.status_code == 403
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.DRAFT
+
+
+@pytest.mark.django_db
+def test_restore_view_restores_rule(rule, engineer_user, client):
+    set_rule_status(rule=rule, status=RuleStatus.PUBLISHED, actor=engineer_user)
+    archive_rule(rule=rule, actor=engineer_user)
+    client.force_login(engineer_user)
+
+    response = client.post(reverse("rules:restore", args=[rule.pk]))
+
+    assert response.status_code == 302
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.PUBLISHED
+    assert AuditLog.objects.filter(action="rule.restore", target_id=str(rule.pk)).exists()
+
+
+@pytest.mark.django_db
+def test_archived_rule_detail_is_read_only(rule, engineer_user, client):
+    archive_rule(rule=rule, actor=engineer_user)
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    assert response.status_code == 200
+    assert b"archived and read-only" in response.content
+    assert b"Restore" in response.content
+    assert b"Edit metadata" not in response.content
+    assert b"Publish new version" not in response.content
+    assert response.context["is_archived"] is True
+    assert response.context["can_publish"] is False
+
+
+@pytest.mark.django_db
+def test_active_rule_detail_offers_archive(rule, engineer_user, client):
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    assert b"Archive" in response.content
+    assert b"Restore" not in response.content
+
+
+@pytest.mark.django_db
+def test_archived_publish_view_shows_blocked_message(rule, engineer_user, client):
+    create_rule_version(rule=rule, body="event_simpleName=UserLogonFailed", author=engineer_user)
+    archive_rule(rule=rule, actor=engineer_user)
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("rules:publish", args=[rule.pk]),
+        {"body": "event_simpleName=UserLogonFailed", "bump": "patch", "change_summary": ""},
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    assert b"Archived rules cannot be published" in response.content
+    assert rule.versions.count() == 1
+
+
+@pytest.mark.django_db
+def test_rule_list_hides_archived_by_default(rule, engineer_user, client):
+    archived = Rule.objects.create(
+        name="Retired Detection",
+        platform=Platform.CROWDSTRIKE,
+        severity=Severity.LOW,
+        status=RuleStatus.ARCHIVED,
+        created_by=engineer_user,
+    )
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:list"))
+    assert b"Suspicious Login" in response.content
+    assert b"Retired Detection" not in response.content
+
+    response = client.get(reverse("rules:list"), {"status": RuleStatus.ARCHIVED.value})
+    assert b"Retired Detection" in response.content
+    assert b"Suspicious Login" not in response.content
+    assert archived.status == RuleStatus.ARCHIVED

@@ -11,5 +11,7 @@ urlpatterns = [
     path("<uuid:pk>/diff/", views.rule_diff, name="diff"),
     path("<uuid:pk>/publish/", views.rule_publish, name="publish"),
     path("<uuid:pk>/metadata/", views.rule_metadata, name="metadata"),
+    path("<uuid:pk>/archive/", views.rule_archive, name="archive"),
+    path("<uuid:pk>/restore/", views.rule_restore, name="restore"),
     path("<uuid:pk>/versions/<str:version>/", views.rule_version_detail, name="version"),
 ]

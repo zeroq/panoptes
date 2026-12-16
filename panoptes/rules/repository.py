@@ -26,6 +26,7 @@ from panoptes.rules.services import (
     VERSION_CONFLICT_MESSAGE,
     VERSION_RETRY_ATTEMPTS,
     VERSIONED_METADATA_FIELDS,
+    ArchivedRuleError,
     VersionConflict,
     conflict_backoff,
     create_rule,
@@ -555,6 +556,10 @@ def publish_rule_version(
         try:
             with transaction.atomic():
                 locked = lock_rule(rule)
+                if locked.status == RuleStatus.ARCHIVED:
+                    raise ArchivedRuleError(
+                        "Archived rules cannot be published. Restore the rule first."
+                    )
                 latest = locked.latest_version
                 snapshot_metadata = metadata
                 if snapshot_metadata is None and latest is not None:
@@ -649,6 +654,8 @@ def update_rule_metadata(
     bump_choice = VersionBump(bump)
     with transaction.atomic():
         locked = lock_rule(rule)
+        if locked.status == RuleStatus.ARCHIVED:
+            raise ArchivedRuleError("Archived rules cannot be edited. Restore the rule first.")
         latest = locked.latest_version
         if latest is None:
             raise VersionConflict("Publish an initial rule version before changing its metadata")

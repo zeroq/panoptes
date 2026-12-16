@@ -1,6 +1,7 @@
 from django.contrib import admin
 
-from panoptes.rules.models import Rule, RuleException, RuleVersion
+from panoptes.rules.models import Rule, RuleException, RuleStatus, RuleVersion
+from panoptes.rules.services import archive_rule, restore_rule
 
 
 @admin.register(Rule)
@@ -12,6 +13,24 @@ class RuleAdmin(admin.ModelAdmin):
     # panoptes.rules.repository.update_rule_metadata (new RuleVersion + Git commit).
     readonly_fields = ("id", "name", "description", "severity", "tags", "created_at", "updated_at")
     date_hierarchy = "created_at"
+    actions = ("archive_selected", "restore_selected")
+
+    @admin.action(description="Archive selected rules")
+    def archive_selected(self, request, queryset):
+        count = 0
+        for rule in queryset:
+            if rule.status != RuleStatus.ARCHIVED:
+                archive_rule(rule=rule, actor=request.user)
+                count += 1
+        self.message_user(request, f"Archived {count} rule(s).")
+
+    @admin.action(description="Restore selected rules")
+    def restore_selected(self, request, queryset):
+        count = 0
+        for rule in queryset.filter(status=RuleStatus.ARCHIVED):
+            restore_rule(rule=rule, actor=request.user)
+            count += 1
+        self.message_user(request, f"Restored {count} rule(s).")
 
 
 @admin.register(RuleVersion)

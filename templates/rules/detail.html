@@ -26,15 +26,34 @@
               {{ tag }}
             </span>
           {% endfor %}
-          {% if can_publish %}
-            <button
-              type="button"
-              data-metadata-open
-              class="ml-auto inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-            >
-              <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
-              Edit metadata
-            </button>
+          {% if can_publish or can_manage %}
+            <div class="ml-auto flex items-center gap-2">
+              {% if can_publish %}
+                <button
+                  type="button"
+                  data-metadata-open
+                  class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                >
+                  <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                  Edit metadata
+                </button>
+              {% endif %}
+              {% if can_manage %}
+                <button
+                  type="button"
+                  data-archive-open
+                  class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                >
+                  {% if is_archived %}
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                    Restore
+                  {% else %}
+                    <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
+                    Archive
+                  {% endif %}
+                </button>
+              {% endif %}
+            </div>
           {% endif %}
         </div>
       </div>
@@ -49,6 +68,16 @@
         {% endif %}
       </div>
     </header>
+
+    {% if is_archived %}
+      <div class="flex items-start gap-2 rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm text-slate-400">
+        <i class="fa-solid fa-box-archive mt-0.5" aria-hidden="true"></i>
+        <p>
+          This rule is archived and read-only. Restore it to publish or edit metadata.
+          Deployment history and versions are preserved.
+        </p>
+      </div>
+    {% endif %}
 
     {% include "deployments/_panel.html" %}
     {% include "telemetry/_efficiency.html" %}
@@ -249,6 +278,7 @@
   </div>
 
   {% include "rules/_metadata_dialog.html" %}
+  {% include "rules/_archive_dialog.html" %}
 
   {% if can_publish %}
     <dialog

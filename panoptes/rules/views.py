@@ -20,13 +20,19 @@ from panoptes.rules.forms import (
     RuleFilterForm,
     RuleMetadataForm,
 )
-from panoptes.rules.models import Platform, Rule, RuleVersion, VersionBump
+from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, VersionBump
 from panoptes.rules.repository import (
     PLATFORM_QUERY_EXTENSIONS,
     publish_rule_version,
     update_rule_metadata,
 )
-from panoptes.rules.services import VersionConflict, parse_semver
+from panoptes.rules.services import (
+    ArchivedRuleError,
+    VersionConflict,
+    archive_rule,
+    parse_semver,
+    restore_rule,
+)
 from panoptes.rules.validation import ValidationIssue, ValidationResult, validate_body
 from panoptes.telemetry.services import summarize_metric_samples, summarize_rule
 
@@ -106,7 +112,9 @@ def _detail_context(
     latest = rule.latest_version
     if draft_body is None:
         draft_body = latest.body if latest else ""
-    can_publish = request.user.has_role(Role.ENGINEER)
+    can_manage = request.user.has_role(Role.ENGINEER)
+    is_archived = rule.status == RuleStatus.ARCHIVED
+    can_publish = can_manage and not is_archived
     if publish_form is None:
         publish_form = PublishRuleForm(
             rule=rule,
@@ -151,6 +159,8 @@ def _detail_context(
         "validation": validation,
         "diff": diff,
         "can_publish": can_publish,
+        "can_manage": can_manage,
+        "is_archived": is_archived,
         "deployment_rows": deployment_rows,
         "latest_deployment": latest_deployment,
         "has_deployment_targets": bool(targets),
@@ -236,6 +246,9 @@ def rule_publish(request, pk):
     if request.method != "POST":
         return redirect("rules:detail", pk=pk)
     rule = _get_rule(pk)
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(request, "Archived rules cannot be published. Restore the rule first.")
+        return redirect("rules:detail", pk=rule.pk)
     form = PublishRuleForm(request.POST, rule=rule)
     if form.is_valid():
         try:
@@ -246,7 +259,7 @@ def rule_publish(request, pk):
                 author=request.user,
                 change_summary=form.cleaned_data["change_summary"],
             )
-        except VersionConflict as exc:
+        except (VersionConflict, ArchivedRuleError) as exc:
             form.add_error(None, str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Rule publish failed", extra={"rule_id": str(rule.pk)})
@@ -273,6 +286,9 @@ def rule_metadata(request, pk):
         return redirect("rules:detail", pk=pk)
     rule = _get_rule(pk)
     previous_version = rule.latest_version
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(request, "Archived rules cannot be edited. Restore the rule first.")
+        return redirect("rules:detail", pk=rule.pk)
     form = RuleMetadataForm(request.POST, rule=rule)
     if form.is_valid():
         try:
@@ -286,7 +302,7 @@ def rule_metadata(request, pk):
                 author=request.user,
                 change_summary=form.cleaned_data["change_summary"],
             )
-        except VersionConflict as exc:
+        except (VersionConflict, ArchivedRuleError) as exc:
             form.add_error(None, str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Rule metadata update failed", extra={"rule_id": str(rule.pk)})
@@ -303,6 +319,26 @@ def rule_metadata(request, pk):
         _detail_context(request, rule, metadata_form=form),
         status=400,
     )
+
+
+@role_required(Role.ENGINEER)
+def rule_archive(request, pk):
+    if request.method != "POST":
+        return redirect("rules:detail", pk=pk)
+    rule = _get_rule(pk)
+    archive_rule(rule=rule, actor=request.user)
+    messages.success(request, f"Archived {rule.name}.")
+    return redirect("rules:detail", pk=rule.pk)
+
+
+@role_required(Role.ENGINEER)
+def rule_restore(request, pk):
+    if request.method != "POST":
+        return redirect("rules:detail", pk=pk)
+    rule = _get_rule(pk)
+    restore_rule(rule=rule, actor=request.user)
+    messages.success(request, f"Restored {rule.name}.")
+    return redirect("rules:detail", pk=rule.pk)
 
 
 @login_required

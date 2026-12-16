@@ -52,7 +52,7 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
 
     def filter_queryset(self, queryset):
         if not self.is_bound or not self.is_valid():
-            return queryset
+            return queryset.exclude(status=RuleStatus.ARCHIVED)
         data = self.cleaned_data
         query = data.get("q", "").strip()
         if query:
@@ -67,6 +67,8 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
             queryset = queryset.filter(severity=data["severity"])
         if data.get("status"):
             queryset = queryset.filter(status=data["status"])
+        else:
+            queryset = queryset.exclude(status=RuleStatus.ARCHIVED)
         return queryset
 
 
