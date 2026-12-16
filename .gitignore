@@ -45,6 +45,11 @@ staticfiles/
 
 .gitnexus/
 
+# --- Local Agent Tooling ---
+.claude/
+CLAUDE.md
+opencode.json
+
 # --- Secrets & Security Credentials ---
 # Never commit vendor API keys, OAuth tokens, or Google SecOps service account JSONs
 .env.*
