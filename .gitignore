@@ -43,6 +43,8 @@ db.sqlite3-journal
 media/
 staticfiles/
 
+.gitnexus/
+
 # --- Secrets & Security Credentials ---
 # Never commit vendor API keys, OAuth tokens, or Google SecOps service account JSONs
 .env.*
