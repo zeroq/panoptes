@@ -54,6 +54,17 @@
     openPublish();
   }
 
+  const metadataDialog = document.getElementById("metadata-dialog");
+  document.querySelectorAll("[data-metadata-open]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (metadataDialog && !metadataDialog.open) metadataDialog.showModal();
+    });
+  });
+
+  if (metadataDialog && metadataDialog.dataset.autoOpen === "true") {
+    metadataDialog.showModal();
+  }
+
   if (source && editorHost && window.require) {
     window.require.config({
       paths: {

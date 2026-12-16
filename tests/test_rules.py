@@ -1,5 +1,6 @@
 import pytest
 from django.db import IntegrityError, transaction
+from django.urls import reverse
 
 from panoptes.accounts.models import AuditLog
 from panoptes.rules.models import (
@@ -139,3 +140,95 @@ def test_tags_round_trip(rule):
     rule.refresh_from_db()
 
     assert rule.tags == ["credential-access", "windows"]
+
+
+@pytest.fixture
+def rule_repo(settings, tmp_path):
+    settings.PANOPTES_RULES_LOCAL_PATH = str(tmp_path / "rules_repo")
+    settings.PANOPTES_RULES_GIT_URL = ""
+    return tmp_path / "rules_repo"
+
+
+@pytest.mark.django_db
+def test_metadata_view_creates_new_version(rule, engineer_user, client, rule_repo):
+    create_rule_version(rule=rule, body="event_simpleName=UserLogonFailed", author=engineer_user)
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("rules:metadata", args=[rule.pk]),
+        {
+            "name": "Suspicious Login v2",
+            "description": "Updated description",
+            "severity": Severity.CRITICAL.value,
+            "tags": "identity, cloud, identity",
+            "bump": "minor",
+            "change_summary": "Clarify metadata",
+        },
+    )
+
+    assert response.status_code == 302
+    rule.refresh_from_db()
+    assert rule.name == "Suspicious Login v2"
+    assert rule.description == "Updated description"
+    assert rule.severity == Severity.CRITICAL
+    assert rule.tags == ["identity", "cloud"]
+    latest = rule.latest_version
+    assert latest.semver == "0.2.0"
+    assert latest.body == "event_simpleName=UserLogonFailed"
+    assert latest.commit_sha
+    assert latest.change_summary == "Clarify metadata"
+    assert AuditLog.objects.filter(action="rule.metadata_update", target_id=str(rule.pk)).exists()
+
+
+@pytest.mark.django_db
+def test_metadata_view_noop_message(rule, engineer_user, client, rule_repo):
+    create_rule_version(rule=rule, body="event_simpleName=UserLogonFailed", author=engineer_user)
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("rules:metadata", args=[rule.pk]),
+        {
+            "name": rule.name,
+            "description": rule.description,
+            "severity": rule.severity,
+            "tags": ", ".join(rule.tags),
+            "bump": "patch",
+            "change_summary": "",
+        },
+        follow=True,
+    )
+
+    assert response.status_code == 200
+    assert b"No metadata changes detected" in response.content
+    assert rule.versions.count() == 1
+
+
+@pytest.mark.django_db
+def test_metadata_view_requires_engineer(rule, viewer_user, client, rule_repo):
+    client.force_login(viewer_user)
+
+    response = client.post(
+        reverse("rules:metadata", args=[rule.pk]),
+        {
+            "name": "Hijacked",
+            "severity": Severity.HIGH.value,
+            "tags": "",
+            "bump": "patch",
+            "change_summary": "",
+        },
+    )
+
+    assert response.status_code == 403
+    rule.refresh_from_db()
+    assert rule.name == "Suspicious Login"
+    assert rule.versions.count() == 0
+
+
+@pytest.mark.django_db
+def test_metadata_button_only_for_engineers(rule, viewer_user, client):
+    client.force_login(viewer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    assert response.status_code == 200
+    assert b"Edit metadata" not in response.content

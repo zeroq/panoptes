@@ -10,7 +10,9 @@ from typing import Any
 import yaml
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 
+from panoptes.accounts.audit import record_audit
 from panoptes.rules.models import (
     ExceptionKind,
     Platform,
@@ -21,6 +23,7 @@ from panoptes.rules.models import (
     VersionBump,
 )
 from panoptes.rules.services import (
+    VERSIONED_METADATA_FIELDS,
     VersionConflict,
     create_rule,
     create_rule_version,
@@ -574,3 +577,110 @@ def publish_rule_version(
         change_summary=change_summary,
         exceptions=exceptions,
     )
+
+
+def _normalize_tags(tags) -> list[str]:
+    if isinstance(tags, str) or not isinstance(tags, (list, tuple)):
+        raise ValueError("tags must be a list of strings")
+    normalized: list[str] = []
+    for tag in tags:
+        value = str(tag).strip()
+        if value and value not in normalized:
+            normalized.append(value)
+    return normalized
+
+
+def update_rule_metadata(
+    *,
+    rule: Rule,
+    name: str | None = None,
+    description: str | None = None,
+    severity: str | None = None,
+    tags: list[str] | None = None,
+    bump: str = VersionBump.PATCH.value,
+    author=None,
+    change_summary: str = "",
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+    commit_message: str | None = None,
+) -> RuleVersion:
+    """Update versioned Rule metadata through a new RuleVersion and Git commit.
+
+    Stable identity (`id`, `platform`, `created_by`) and lifecycle fields
+    (`status`, `owner`) are intentionally not handled here.
+    """
+    bump_choice = VersionBump(bump)
+    with transaction.atomic():
+        locked = Rule.objects.select_for_update().get(pk=rule.pk)
+        latest = locked.latest_version
+        if latest is None:
+            raise VersionConflict("Publish an initial rule version before changing its metadata")
+
+        proposed = {
+            "name": locked.name if name is None else str(name).strip(),
+            "description": (locked.description if description is None else str(description)),
+            "severity": (locked.severity if severity is None else Severity(severity).value),
+            "tags": _normalize_tags(locked.tags if tags is None else tags),
+        }
+        if not proposed["name"]:
+            raise ValueError("Rule name cannot be empty")
+        if len(proposed["name"]) > 200:
+            raise ValueError("Rule name cannot exceed 200 characters")
+
+        changed = [
+            field_name
+            for field_name in VERSIONED_METADATA_FIELDS
+            if getattr(locked, field_name) != proposed[field_name]
+        ]
+        if not changed:
+            return latest
+
+        previous = {field_name: getattr(locked, field_name) for field_name in changed}
+        major, minor, patch = locked.next_semver(bump_choice)
+        semver = format_semver(major, minor, patch)
+        summary = change_summary or f"Metadata updated: {', '.join(changed)}"
+
+        for field_name in changed:
+            setattr(locked, field_name, proposed[field_name])
+        try:
+            commit_sha = commit_rule_snapshot(
+                rule=locked,
+                semver=semver,
+                body=latest.body,
+                metadata=dict(latest.metadata or {}),
+                exceptions=[
+                    _serialize_exception(exception) for exception in latest.exceptions.all()
+                ],
+                change_summary=summary,
+                repo_path=repo_path,
+                rules_subdir=rules_subdir,
+                commit_message=commit_message or f"rule: update metadata for {locked.name}",
+            )
+        except Exception:
+            for field_name, value in previous.items():
+                setattr(locked, field_name, value)
+            raise
+
+        locked.save(update_fields=[*changed, "updated_at"])
+        version = create_rule_version(
+            rule=locked,
+            body=latest.body,
+            version=semver,
+            metadata=dict(latest.metadata or {}),
+            author=author,
+            commit_sha=commit_sha,
+            change_summary=summary,
+            exceptions=[_serialize_exception(exception) for exception in latest.exceptions.all()],
+        )
+        record_audit(
+            author,
+            "rule.metadata_update",
+            target=locked,
+            metadata={
+                "version": semver,
+                "changed": changed,
+                "previous": previous,
+                "current": {field_name: proposed[field_name] for field_name in changed},
+            },
+        )
+        return version

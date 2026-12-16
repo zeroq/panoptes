@@ -8,7 +8,9 @@ class RuleAdmin(admin.ModelAdmin):
     list_display = ("name", "platform", "severity", "status", "owner", "updated_at")
     list_filter = ("platform", "severity", "status")
     search_fields = ("name", "description")
-    readonly_fields = ("id", "created_at", "updated_at")
+    # Versioned metadata is immutable in place: edits must go through
+    # panoptes.rules.repository.update_rule_metadata (new RuleVersion + Git commit).
+    readonly_fields = ("id", "name", "description", "severity", "tags", "created_at", "updated_at")
     date_hierarchy = "created_at"
 
 

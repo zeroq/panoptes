@@ -8,8 +8,12 @@ from django.utils.text import slugify
 
 from panoptes.accounts.models import AuditLog
 from panoptes.rules.models import Platform, Rule, Severity
-from panoptes.rules.repository import publish_rule_version, sync_rules
-from panoptes.rules.services import create_rule
+from panoptes.rules.repository import (
+    publish_rule_version,
+    sync_rules,
+    update_rule_metadata,
+)
+from panoptes.rules.services import VersionConflict, create_rule
 
 pytestmark = pytest.mark.django_db
 
@@ -235,3 +239,97 @@ def test_sync_command_reports_summary(rules_repo):
     assert "created: 1" in output
     assert "updated: 0" in output
     assert Rule.objects.count() == 1
+
+
+def test_update_rule_metadata_creates_version_and_commit(rules_repo, engineer_user):
+    rule = create_rule(
+        name="Wiz Process Rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+        description="Original description",
+        tags=["cloud"],
+    )
+    first = publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+        author=engineer_user,
+    )
+
+    version = update_rule_metadata(
+        rule=rule,
+        name="Wiz Process Rule v2",
+        description="Updated description",
+        severity=Severity.CRITICAL,
+        tags=["cloud", "identity", "cloud"],
+        bump="minor",
+        author=engineer_user,
+        change_summary="Clarify metadata",
+        repo_path=rules_repo,
+    )
+
+    assert version.semver == "0.2.0"
+    assert version.commit_sha == _head(rules_repo)
+    assert version.commit_sha != first.commit_sha
+    assert version.body == first.body
+
+    rule.refresh_from_db()
+    assert rule.name == "Wiz Process Rule v2"
+    assert rule.description == "Updated description"
+    assert rule.severity == Severity.CRITICAL
+    assert rule.tags == ["cloud", "identity"]
+    assert rule.latest_version.pk == version.pk
+
+    metadata_path = rules_repo / "rules" / "wiz_defend" / str(rule.pk) / "rule.yaml"
+    data = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    assert data["name"] == "Wiz Process Rule v2"
+    assert data["severity"] == "critical"
+    assert data["tags"] == ["cloud", "identity"]
+    assert data["version"] == "0.2.0"
+
+    audit = AuditLog.objects.get(action="rule.metadata_update", target_id=str(rule.pk))
+    assert audit.actor == engineer_user
+    assert audit.metadata["version"] == "0.2.0"
+    assert sorted(audit.metadata["changed"]) == ["description", "name", "severity", "tags"]
+
+
+def test_update_rule_metadata_without_changes_returns_latest(rules_repo):
+    rule = create_rule(name="Static Rule", platform=Platform.WIZ_DEFEND)
+    first = publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    head = _head(rules_repo)
+
+    version = update_rule_metadata(
+        rule=rule,
+        name=rule.name,
+        description=rule.description,
+        severity=rule.severity,
+        tags=list(rule.tags),
+        repo_path=rules_repo,
+    )
+
+    assert version.pk == first.pk
+    assert rule.versions.count() == 1
+    assert _head(rules_repo) == head
+    assert AuditLog.objects.filter(action="rule.metadata_update").count() == 0
+
+
+def test_update_rule_metadata_requires_an_initial_version(rules_repo):
+    rule = create_rule(name="Unpublished", platform=Platform.WIZ_DEFEND)
+
+    with pytest.raises(VersionConflict):
+        update_rule_metadata(rule=rule, name="Renamed", repo_path=rules_repo)
+
+    rule.refresh_from_db()
+    assert rule.name == "Unpublished"
+
+
+def test_update_rule_metadata_rejects_invalid_severity(rules_repo):
+    rule = create_rule(name="Static Rule", platform=Platform.WIZ_DEFEND)
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+
+    with pytest.raises(ValueError):
+        update_rule_metadata(rule=rule, severity="banana", repo_path=rules_repo)
+
+    rule.refresh_from_db()
+    assert rule.severity == Severity.MEDIUM
+    assert rule.versions.count() == 1

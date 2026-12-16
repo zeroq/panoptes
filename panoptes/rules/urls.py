@@ -10,5 +10,6 @@ urlpatterns = [
     path("<uuid:pk>/validate/", views.rule_validate, name="validate"),
     path("<uuid:pk>/diff/", views.rule_diff, name="diff"),
     path("<uuid:pk>/publish/", views.rule_publish, name="publish"),
+    path("<uuid:pk>/metadata/", views.rule_metadata, name="metadata"),
     path("<uuid:pk>/versions/<str:version>/", views.rule_version_detail, name="version"),
 ]

@@ -1,0 +1,142 @@
+{% if can_publish %}
+  <dialog
+    id="metadata-dialog"
+    class="w-full max-w-lg rounded-lg border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 backdrop:backdrop-blur-xs"
+    {% if metadata_form.errors %}data-auto-open="true"{% endif %}
+  >
+    <form id="metadata-form" method="post" action="{% url 'rules:metadata' rule.pk %}" class="p-5">
+      {% csrf_token %}
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h2 class="flex items-center gap-2 text-lg font-semibold">
+            <i class="fa-solid fa-pen-to-square text-indigo-400" aria-hidden="true"></i>
+            Edit rule metadata
+          </h2>
+          <p class="mt-1 text-sm text-slate-400">
+            Metadata changes commit to Git and create a new immutable version.
+          </p>
+        </div>
+        <button
+          type="button"
+          data-dialog-close="metadata-dialog"
+          aria-label="Close metadata dialog"
+          class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      {% if metadata_form.errors %}
+        <div class="mt-4 rounded border border-red-700/60 bg-red-950/70 p-3 text-sm text-red-200" role="alert">
+          <p class="flex items-center gap-2 font-medium text-red-300">
+            <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+            Could not update metadata
+          </p>
+          {{ metadata_form.non_field_errors }}
+          {{ metadata_form.name.errors }}
+          {{ metadata_form.severity.errors }}
+          {{ metadata_form.tags.errors }}
+          {{ metadata_form.bump.errors }}
+          {{ metadata_form.change_summary.errors }}
+        </div>
+      {% endif %}
+
+      <div class="mt-4 space-y-4">
+        <div>
+          <label for="{{ metadata_form.name.id_for_label }}" class="block text-sm text-slate-300">
+            {{ metadata_form.name.label }}
+          </label>
+          <div class="mt-2">{{ metadata_form.name }}</div>
+        </div>
+        <div>
+          <label for="{{ metadata_form.description.id_for_label }}" class="block text-sm text-slate-300">
+            {{ metadata_form.description.label }}
+          </label>
+          <div class="mt-2">{{ metadata_form.description }}</div>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="{{ metadata_form.severity.id_for_label }}" class="block text-sm text-slate-300">
+              {{ metadata_form.severity.label }}
+            </label>
+            <div class="mt-2">{{ metadata_form.severity }}</div>
+          </div>
+          <div>
+            <label for="{{ metadata_form.tags.id_for_label }}" class="block text-sm text-slate-300">
+              {{ metadata_form.tags.label }}
+            </label>
+            <div class="mt-2">{{ metadata_form.tags }}</div>
+            <p class="mt-1 text-xs text-slate-500">{{ metadata_form.tags.help_text }}</p>
+          </div>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="{{ metadata_form.bump.id_for_label }}" class="block text-sm text-slate-300">
+              {{ metadata_form.bump.label }}
+            </label>
+            <p class="mt-1 text-xs text-slate-500">
+              Current version:
+              <span class="font-mono">{% if latest_version %}v{{ latest_version.semver }}{% else %}none{% endif %}</span>
+            </p>
+            <div class="mt-2">{{ metadata_form.bump }}</div>
+          </div>
+          <div>
+            <label for="{{ metadata_form.change_summary.id_for_label }}" class="block text-sm text-slate-300">
+              {{ metadata_form.change_summary.label }}
+            </label>
+            <div class="mt-2">{{ metadata_form.change_summary }}</div>
+          </div>
+        </div>
+      </div>
+
+      <p class="mt-4 flex items-start gap-2 rounded border border-amber-700/60 bg-amber-950/60 p-3 text-xs text-amber-200">
+        <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
+        This action writes a Git commit and creates a new version. It cannot be undone.
+      </p>
+
+      <div class="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          data-dialog-close="metadata-dialog"
+          class="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        >
+          <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+          Save metadata
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <noscript>
+    <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+      <h2 class="flex items-center gap-2 text-lg font-semibold">
+        <i class="fa-solid fa-pen-to-square text-indigo-400" aria-hidden="true"></i>
+        Edit rule metadata without JavaScript
+      </h2>
+      <form method="post" action="{% url 'rules:metadata' rule.pk %}" class="mt-4 space-y-4">
+        {% csrf_token %}
+        {% for field in metadata_form %}
+          <div>
+            <label for="{{ field.id_for_label }}" class="block text-sm text-slate-300">
+              {{ field.label }}
+            </label>
+            <div class="mt-2">{{ field }}</div>
+          </div>
+        {% endfor %}
+        <button
+          type="submit"
+          class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+        >
+          <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+          Save metadata
+        </button>
+      </form>
+    </section>
+  </noscript>
+{% endif %}

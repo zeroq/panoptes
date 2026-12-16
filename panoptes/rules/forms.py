@@ -78,6 +78,59 @@ class RuleBodyForm(StyledFormMixin, forms.Form):
         self._style()
 
 
+class RuleMetadataForm(StyledFormMixin, forms.Form):
+    name = forms.CharField(max_length=200, label="Name")
+    description = forms.CharField(
+        required=False,
+        label="Description",
+        widget=forms.Textarea(attrs={"rows": 3}),
+    )
+    severity = forms.ChoiceField(label="Severity", choices=Severity.choices)
+    tags = forms.CharField(
+        required=False,
+        label="Tags",
+        help_text="Comma-separated, e.g. identity, cloud",
+        widget=forms.TextInput(attrs={"placeholder": "identity, cloud"}),
+    )
+    bump = forms.ChoiceField(label="Version bump", choices=VersionBump.choices)
+    change_summary = forms.CharField(
+        required=False,
+        label="Change summary",
+        max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 2, "placeholder": "Why is this metadata changing?"}),
+    )
+
+    def __init__(self, *args, rule: Rule, **kwargs):
+        self.rule = rule
+        super().__init__(*args, **kwargs)
+        if not self.is_bound:
+            self.initial.update(
+                {
+                    "name": rule.name,
+                    "description": rule.description,
+                    "severity": rule.severity,
+                    "tags": ", ".join(rule.tags or []),
+                    "bump": VersionBump.PATCH.value,
+                }
+            )
+        self._style()
+
+    def clean_name(self) -> str:
+        name = self.cleaned_data["name"].strip()
+        if not name:
+            raise forms.ValidationError("Rule name cannot be empty.")
+        return name
+
+    def clean_tags(self) -> list[str]:
+        raw = self.cleaned_data["tags"]
+        tags: list[str] = []
+        for tag in raw.split(","):
+            value = tag.strip()
+            if value and value not in tags:
+                tags.append(value)
+        return tags
+
+
 class PublishRuleForm(StyledFormMixin, forms.Form):
     body = forms.CharField(required=True, widget=forms.HiddenInput(attrs={"id": "publish-body"}))
     bump = forms.ChoiceField(

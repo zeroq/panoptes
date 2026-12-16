@@ -21,6 +21,10 @@ class VersionConflict(ValueError):
     pass
 
 
+# Fields whose changes must be captured by a new RuleVersion + Git commit.
+VERSIONED_METADATA_FIELDS = ("name", "description", "severity", "tags")
+
+
 def parse_semver(value: str) -> tuple[int, int, int]:
     match = SEMVER_RE.fullmatch(str(value).strip())
     if match is None:

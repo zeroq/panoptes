@@ -14,9 +14,18 @@ from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
 from panoptes.deployments.models import Deployment, DeploymentState, DeploymentTarget
 from panoptes.rules.diff import build_diff
-from panoptes.rules.forms import PublishRuleForm, RuleBodyForm, RuleFilterForm
+from panoptes.rules.forms import (
+    PublishRuleForm,
+    RuleBodyForm,
+    RuleFilterForm,
+    RuleMetadataForm,
+)
 from panoptes.rules.models import Platform, Rule, RuleVersion, VersionBump
-from panoptes.rules.repository import PLATFORM_QUERY_EXTENSIONS, publish_rule_version
+from panoptes.rules.repository import (
+    PLATFORM_QUERY_EXTENSIONS,
+    publish_rule_version,
+    update_rule_metadata,
+)
 from panoptes.rules.services import parse_semver
 from panoptes.rules.validation import ValidationIssue, ValidationResult, validate_body
 from panoptes.telemetry.services import summarize_metric_samples, summarize_rule
@@ -92,6 +101,7 @@ def _detail_context(
     publish_form: PublishRuleForm | None = None,
     validation: ValidationResult | None = None,
     diff=None,
+    metadata_form: RuleMetadataForm | None = None,
 ) -> dict:
     latest = rule.latest_version
     if draft_body is None:
@@ -110,6 +120,8 @@ def _detail_context(
             old_label=old_label,
             new_label=new_label,
         )
+    if metadata_form is None:
+        metadata_form = RuleMetadataForm(rule=rule)
     versions = list(rule.versions.all())
     targets = list(
         DeploymentTarget.objects.filter(platform=rule.platform, is_active=True).order_by(
@@ -135,6 +147,7 @@ def _detail_context(
         "versions": versions,
         "draft_body": draft_body,
         "publish_form": publish_form,
+        "metadata_form": metadata_form,
         "validation": validation,
         "diff": diff,
         "can_publish": can_publish,
@@ -248,6 +261,42 @@ def rule_publish(request, pk):
             draft_body=request.POST.get("body", ""),
             publish_form=form,
         ),
+        status=400,
+    )
+
+
+@role_required(Role.ENGINEER)
+def rule_metadata(request, pk):
+    if request.method != "POST":
+        return redirect("rules:detail", pk=pk)
+    rule = _get_rule(pk)
+    previous_version = rule.latest_version
+    form = RuleMetadataForm(request.POST, rule=rule)
+    if form.is_valid():
+        try:
+            version = update_rule_metadata(
+                rule=rule,
+                name=form.cleaned_data["name"],
+                description=form.cleaned_data["description"],
+                severity=form.cleaned_data["severity"],
+                tags=form.cleaned_data["tags"],
+                bump=form.cleaned_data["bump"],
+                author=request.user,
+                change_summary=form.cleaned_data["change_summary"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Rule metadata update failed", extra={"rule_id": str(rule.pk)})
+            form.add_error(None, f"Could not update rule metadata: {exc}")
+        else:
+            if previous_version is not None and version.pk == previous_version.pk:
+                messages.info(request, "No metadata changes detected.")
+            else:
+                messages.success(request, f"Updated metadata as v{version.semver}.")
+            return redirect("rules:detail", pk=rule.pk)
+    return render(
+        request,
+        "rules/detail.html",
+        _detail_context(request, rule, metadata_form=form),
         status=400,
     )
 
