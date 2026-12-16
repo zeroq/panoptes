@@ -31,7 +31,7 @@
       hx-trigger="submit, change, keyup changed delay:350ms"
       class="rounded-lg border border-slate-700 bg-slate-900 p-4"
     >
-      <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,12rem)_minmax(0,12rem)_minmax(0,12rem)_auto]">
+      <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,11rem)_minmax(0,11rem)_minmax(0,11rem)_auto]">
         <div>
           <label for="{{ form.q.id_for_label }}" class="sr-only">{{ form.q.label }}</label>
           <div class="relative">
@@ -53,6 +53,10 @@
         <div>
           <label for="{{ form.status.id_for_label }}" class="sr-only">{{ form.status.label }}</label>
           {{ form.status }}
+        </div>
+        <div>
+          <label for="{{ form.tag.id_for_label }}" class="sr-only">{{ form.tag.label }}</label>
+          {{ form.tag }}
         </div>
         <div class="flex items-center gap-2">
           <button

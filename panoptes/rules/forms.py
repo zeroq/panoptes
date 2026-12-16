@@ -4,7 +4,8 @@ from django import forms
 from django.db.models import Q
 
 from panoptes.accounts.forms import INPUT_CLASS
-from panoptes.rules.models import Platform, Rule, RuleStatus, Severity, VersionBump
+from panoptes.rules.models import Platform, Rule, RuleStatus, Severity, Tag, VersionBump
+from panoptes.rules.tags import normalize_tags
 from panoptes.rules.validation import validate_body
 
 
@@ -45,9 +46,15 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
         label="Status",
         choices=_choices("All statuses", RuleStatus.choices),
     )
+    tag = forms.ChoiceField(required=False, label="Tag", choices=())
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        tag_names = Tag.objects.order_by("name").values_list("name", flat=True)
+        self.fields["tag"].choices = [
+            ("", "All tags"),
+            *((name, name) for name in tag_names),
+        ]
         self._style()
 
     def filter_queryset(self, queryset):
@@ -60,11 +67,14 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
                 Q(name__icontains=query)
                 | Q(description__icontains=query)
                 | Q(owner__username__icontains=query)
-            )
+                | Q(tag_links__name__icontains=query)
+            ).distinct()
         if data.get("platform"):
             queryset = queryset.filter(platform=data["platform"])
         if data.get("severity"):
             queryset = queryset.filter(severity=data["severity"])
+        if data.get("tag"):
+            queryset = queryset.filter(tag_links__name=data["tag"])
         if data.get("status"):
             queryset = queryset.filter(status=data["status"])
         else:
@@ -125,12 +135,11 @@ class RuleMetadataForm(StyledFormMixin, forms.Form):
 
     def clean_tags(self) -> list[str]:
         raw = self.cleaned_data["tags"]
-        tags: list[str] = []
-        for tag in raw.split(","):
-            value = tag.strip()
-            if value and value not in tags:
-                tags.append(value)
-        return tags
+        parts = [part for part in raw.split(",") if part.strip()]
+        try:
+            return normalize_tags(parts)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc)) from exc
 
 
 class PublishRuleForm(StyledFormMixin, forms.Form):

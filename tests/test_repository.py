@@ -362,3 +362,14 @@ def test_publish_rule_version_retries_after_conflict(rules_repo, monkeypatch):
     assert version.semver == "0.1.0"
     assert version.commit_sha == _head(rules_repo)
     assert rule.versions.count() == 1
+
+
+def test_sync_normalizes_and_indexes_tags(rules_repo):
+    write_rule(rules_repo, tags=["Identity", " cloud ", "identity"])
+    _commit(rules_repo)
+
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.tags == ["identity", "cloud"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"identity", "cloud"}

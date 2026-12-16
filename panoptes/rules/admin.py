@@ -1,7 +1,18 @@
 from django.contrib import admin
 
-from panoptes.rules.models import Rule, RuleException, RuleStatus, RuleVersion
+from panoptes.rules.models import Rule, RuleException, RuleStatus, RuleVersion, Tag
 from panoptes.rules.services import archive_rule, restore_rule
+
+
+@admin.register(Tag)
+class TagAdmin(admin.ModelAdmin):
+    list_display = ("name", "rule_count", "created_at")
+    search_fields = ("name",)
+    readonly_fields = ("id", "created_at")
+
+    @admin.display(description="Rules")
+    def rule_count(self, obj):
+        return obj.rules.count()
 
 
 @admin.register(Rule)

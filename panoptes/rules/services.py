@@ -16,6 +16,7 @@ from panoptes.rules.models import (
     Severity,
     VersionBump,
 )
+from panoptes.rules.tags import normalize_tags
 
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SEMVER_CONSTRAINT = "unique_rule_semver"
@@ -94,7 +95,7 @@ def create_rule(
         "platform": platform,
         "severity": severity,
         "status": status,
-        "tags": tags or [],
+        "tags": normalize_tags(tags or []),
         "owner": owner,
         "created_by": created_by,
     }

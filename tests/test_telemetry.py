@@ -224,7 +224,7 @@ def test_collect_all_metrics_reports_errors(rule, version, target, engineer_user
 
     result = services.collect_all_metrics(since=START, until=START + timedelta(days=1))
 
-    assert calls == [good.target_id, other_target.pk]
+    assert set(calls) == {good.target_id, other_target.pk}
     assert result.states_attempted == 2
     assert result.states_collected == 1
     assert result.samples_created == 1

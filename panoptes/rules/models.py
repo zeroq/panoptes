@@ -5,6 +5,8 @@ import uuid
 from django.conf import settings
 from django.db import models
 
+from panoptes.rules.tags import normalize_tags
+
 
 class Platform(models.TextChoices):
     CROWDSTRIKE = "crowdstrike", "CrowdStrike"
@@ -38,6 +40,20 @@ class ExceptionKind(models.TextChoices):
     EXCEPTION = "exception", "Exception"
 
 
+class Tag(models.Model):
+    """Normalized catalog tag; `Rule.tags` stays the Git-round-tripped source."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
 class Rule(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
@@ -46,6 +62,7 @@ class Rule(models.Model):
     severity = models.CharField(max_length=16, choices=Severity.choices, default=Severity.MEDIUM)
     status = models.CharField(max_length=16, choices=RuleStatus.choices, default=RuleStatus.DRAFT)
     tags = models.JSONField(default=list, blank=True)
+    tag_links = models.ManyToManyField(Tag, related_name="rules", blank=True)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -73,6 +90,14 @@ class Rule(models.Model):
     def __str__(self) -> str:
         return self.name
 
+    def save(self, *args, **kwargs):
+        self.tags = normalize_tags(self.tags or [])
+        update_fields = kwargs.get("update_fields")
+        sync_links = self._state.adding or update_fields is None or "tags" in update_fields
+        super().save(*args, **kwargs)
+        if sync_links:
+            self._sync_tag_links()
+
     @property
     def latest_version(self) -> RuleVersion | None:
         return self.versions.first()
@@ -92,6 +117,10 @@ class Rule(models.Model):
         if bump == VersionBump.MINOR:
             return (latest.major, latest.minor + 1, 0)
         return (latest.major, latest.minor, latest.patch + 1)
+
+    def _sync_tag_links(self) -> None:
+        tags = [Tag.objects.get_or_create(name=name)[0] for name in self.tags]
+        self.tag_links.set(tags)
 
 
 class RuleVersion(models.Model):

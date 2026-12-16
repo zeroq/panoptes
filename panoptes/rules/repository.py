@@ -38,6 +38,7 @@ from panoptes.rules.services import (
     parse_semver,
     set_rule_status,
 )
+from panoptes.rules.tags import normalize_tags
 
 PLATFORM_QUERY_EXTENSIONS = {
     Platform.CROWDSTRIKE: "cql",
@@ -225,6 +226,10 @@ def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
     tags = data.get("tags") or []
     if not isinstance(tags, list):
         raise RuleSyncError("tags must be a list")
+    try:
+        tags = normalize_tags(tags)
+    except ValueError as exc:
+        raise RuleSyncError(str(exc)) from exc
 
     version = data.get("version")
     if version is not None:
@@ -256,7 +261,7 @@ def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
         description=str(data.get("description") or ""),
         severity=severity.value,
         status=status.value,
-        tags=tuple(str(tag) for tag in tags),
+        tags=tuple(tags),
         version=version,
         metadata=metadata,
         exceptions=_load_exceptions(data),
@@ -312,7 +317,7 @@ def _update_rule_fields(rule: Rule, spec: RuleSpec, owner) -> list[str]:
         ("name", spec.name),
         ("description", spec.description),
         ("severity", spec.severity),
-        ("tags", list(spec.tags)),
+        ("tags", normalize_tags(list(spec.tags))),
     ):
         if getattr(rule, field_name) != value:
             setattr(rule, field_name, value)
@@ -621,17 +626,6 @@ def publish_rule_version(
     raise VersionConflict(VERSION_CONFLICT_MESSAGE) from last_error
 
 
-def _normalize_tags(tags) -> list[str]:
-    if isinstance(tags, str) or not isinstance(tags, (list, tuple)):
-        raise ValueError("tags must be a list of strings")
-    normalized: list[str] = []
-    for tag in tags:
-        value = str(tag).strip()
-        if value and value not in normalized:
-            normalized.append(value)
-    return normalized
-
-
 def update_rule_metadata(
     *,
     rule: Rule,
@@ -664,7 +658,7 @@ def update_rule_metadata(
             "name": locked.name if name is None else str(name).strip(),
             "description": (locked.description if description is None else str(description)),
             "severity": (locked.severity if severity is None else Severity(severity).value),
-            "tags": _normalize_tags(locked.tags if tags is None else tags),
+            "tags": normalize_tags(locked.tags if tags is None else tags),
         }
         if not proposed["name"]:
             raise ValueError("Rule name cannot be empty")

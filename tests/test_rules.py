@@ -10,6 +10,7 @@ from panoptes.rules.models import (
     RuleStatus,
     RuleVersion,
     Severity,
+    Tag,
 )
 from panoptes.rules.repository import publish_rule_version, update_rule_metadata
 from panoptes.rules.services import (
@@ -509,3 +510,85 @@ def test_rule_list_hides_archived_by_default(rule, engineer_user, client):
     assert b"Retired Detection" in response.content
     assert b"Suspicious Login" not in response.content
     assert archived.status == RuleStatus.ARCHIVED
+
+
+@pytest.mark.django_db
+def test_tags_are_normalized_and_indexed(engineer_user):
+    rule = create_rule(
+        name="Tagged Rule",
+        platform=Platform.CROWDSTRIKE,
+        tags=["Identity", " cloud ", "identity", "Multi   Word"],
+        created_by=engineer_user,
+    )
+
+    assert rule.tags == ["identity", "cloud", "multi word"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {
+        "identity",
+        "cloud",
+        "multi word",
+    }
+    assert Tag.objects.filter(name__in=["identity", "cloud", "multi word"]).count() == 3
+
+
+@pytest.mark.django_db
+def test_saving_rule_resyncs_tags(rule):
+    rule.tags = ["Ops", " ops ", "Cloud"]
+    rule.save()
+
+    assert rule.tags == ["ops", "cloud"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"ops", "cloud"}
+
+    rule.tags = ["cloud"]
+    rule.save(update_fields=["tags", "updated_at"])
+
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"cloud"}
+
+
+@pytest.mark.django_db
+def test_metadata_update_resyncs_tags(rule, engineer_user, rule_repo):
+    create_rule_version(rule=rule, body="event_simpleName=UserLogonFailed", author=engineer_user)
+
+    update_rule_metadata(
+        rule=rule,
+        tags=["New Tag", "NEW TAG", "identity"],
+        repo_path=rule_repo,
+    )
+
+    rule.refresh_from_db()
+    assert rule.tags == ["new tag", "identity"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"new tag", "identity"}
+
+
+@pytest.mark.django_db
+def test_catalog_filters_by_tag(rule, engineer_user, client):
+    other = create_rule(
+        name="Cloud Rule",
+        platform=Platform.CROWDSTRIKE,
+        tags=["cloud"],
+        created_by=engineer_user,
+    )
+    rule.tags = ["identity"]
+    rule.save(update_fields=["tags", "updated_at"])
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:list"), {"tag": "identity"})
+
+    assert response.status_code == 200
+    assert b"Suspicious Login" in response.content
+    assert b"Cloud Rule" not in response.content
+    assert response.context["rules"].get() == rule
+
+    option = b'<option value="identity"'
+    assert option in response.content
+    assert other.tag_links.filter(name="cloud").exists()
+
+
+@pytest.mark.django_db
+def test_catalog_search_matches_tags(rule, engineer_user, client):
+    rule.tags = ["lateral movement"]
+    rule.save(update_fields=["tags", "updated_at"])
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:list"), {"q": "lateral"})
+
+    assert b"Suspicious Login" in response.content
