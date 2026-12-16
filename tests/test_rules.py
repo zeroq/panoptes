@@ -11,7 +11,13 @@ from panoptes.rules.models import (
     RuleVersion,
     Severity,
 )
-from panoptes.rules.services import create_rule, create_rule_version, set_rule_status
+from panoptes.rules.services import (
+    VERSION_RETRY_ATTEMPTS,
+    VersionConflict,
+    create_rule,
+    create_rule_version,
+    set_rule_status,
+)
 
 
 @pytest.fixture
@@ -232,3 +238,104 @@ def test_metadata_button_only_for_engineers(rule, viewer_user, client):
 
     assert response.status_code == 200
     assert b"Edit metadata" not in response.content
+
+
+@pytest.mark.django_db
+def test_create_rule_version_ignores_stale_latest(rule, engineer_user):
+    first = create_rule_version(rule=rule, body="one", author=engineer_user)
+    stale = Rule.objects.prefetch_related("versions").get(pk=rule.pk)
+    assert stale.latest_version.pk == first.pk
+
+    current = create_rule_version(rule=rule, body="two", author=engineer_user)
+    assert current.semver == "0.1.1"
+
+    version = create_rule_version(rule=stale, body="three", author=engineer_user)
+
+    assert version.semver == "0.1.2"
+    assert rule.versions.count() == 3
+
+
+@pytest.mark.django_db
+def test_create_rule_version_retries_semver_conflict(rule, engineer_user, monkeypatch):
+    original_create = RuleVersion.objects.create
+    attempts = []
+
+    def flaky_create(**kwargs):
+        attempts.append(kwargs["rule"].pk)
+        if len(attempts) == 1:
+            raise IntegrityError(
+                "UNIQUE constraint failed: rules_ruleversion.rule_id, "
+                "rules_ruleversion.major, rules_ruleversion.minor, rules_ruleversion.patch"
+            )
+        return original_create(**kwargs)
+
+    monkeypatch.setattr(RuleVersion.objects, "create", flaky_create)
+
+    version = create_rule_version(rule=rule, body="one", author=engineer_user)
+
+    assert len(attempts) == 2
+    assert version.semver == "0.1.0"
+    assert rule.versions.count() == 1
+    assert AuditLog.objects.filter(action="rule.version_create").count() == 1
+
+
+@pytest.mark.django_db
+def test_create_rule_version_gives_up_with_clear_conflict(rule, engineer_user, monkeypatch):
+    attempts = []
+
+    def conflicting_create(**kwargs):
+        attempts.append(kwargs)
+        raise IntegrityError(
+            "UNIQUE constraint failed: rules_ruleversion.rule_id, "
+            "rules_ruleversion.major, rules_ruleversion.minor, rules_ruleversion.patch"
+        )
+
+    monkeypatch.setattr(RuleVersion.objects, "create", conflicting_create)
+
+    with pytest.raises(VersionConflict, match="published concurrently"):
+        create_rule_version(rule=rule, body="one", author=engineer_user)
+
+    assert len(attempts) == VERSION_RETRY_ATTEMPTS
+    assert rule.versions.count() == 0
+    assert AuditLog.objects.filter(action="rule.version_create").count() == 0
+
+
+@pytest.mark.django_db
+def test_create_rule_version_does_not_retry_explicit_versions(rule, engineer_user, monkeypatch):
+    attempts = []
+
+    def conflicting_create(**kwargs):
+        attempts.append(kwargs)
+        raise IntegrityError(
+            "UNIQUE constraint failed: rules_ruleversion.rule_id, "
+            "rules_ruleversion.major, rules_ruleversion.minor, rules_ruleversion.patch"
+        )
+
+    monkeypatch.setattr(RuleVersion.objects, "create", conflicting_create)
+
+    with pytest.raises(IntegrityError):
+        create_rule_version(rule=rule, body="one", version="1.0.0", author=engineer_user)
+
+    assert len(attempts) == 1
+
+
+@pytest.mark.django_db
+def test_publish_view_displays_version_conflict(rule, engineer_user, client, monkeypatch):
+    create_rule_version(rule=rule, body="one", author=engineer_user)
+    client.force_login(engineer_user)
+
+    def conflicting_publish(**kwargs):
+        raise VersionConflict(
+            "Another version of this rule was published concurrently. Reload the rule and try again."
+        )
+
+    monkeypatch.setattr("panoptes.rules.views.publish_rule_version", conflicting_publish)
+
+    response = client.post(
+        reverse("rules:publish", args=[rule.pk]),
+        {"body": "event_simpleName=UserLogonFailed", "bump": "patch", "change_summary": ""},
+    )
+
+    assert response.status_code == 400
+    assert b"published concurrently" in response.content
+    assert b"Reload the rule" in response.content

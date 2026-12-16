@@ -26,7 +26,7 @@ from panoptes.rules.repository import (
     publish_rule_version,
     update_rule_metadata,
 )
-from panoptes.rules.services import parse_semver
+from panoptes.rules.services import VersionConflict, parse_semver
 from panoptes.rules.validation import ValidationIssue, ValidationResult, validate_body
 from panoptes.telemetry.services import summarize_metric_samples, summarize_rule
 
@@ -246,6 +246,8 @@ def rule_publish(request, pk):
                 author=request.user,
                 change_summary=form.cleaned_data["change_summary"],
             )
+        except VersionConflict as exc:
+            form.add_error(None, str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Rule publish failed", extra={"rule_id": str(rule.pk)})
             form.add_error(None, f"Could not publish this version: {exc}")
@@ -284,6 +286,8 @@ def rule_metadata(request, pk):
                 author=request.user,
                 change_summary=form.cleaned_data["change_summary"],
             )
+        except VersionConflict as exc:
+            form.add_error(None, str(exc))
         except Exception as exc:  # noqa: BLE001
             logger.exception("Rule metadata update failed", extra={"rule_id": str(rule.pk)})
             form.add_error(None, f"Could not update rule metadata: {exc}")

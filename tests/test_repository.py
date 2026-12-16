@@ -13,7 +13,11 @@ from panoptes.rules.repository import (
     sync_rules,
     update_rule_metadata,
 )
-from panoptes.rules.services import VersionConflict, create_rule
+from panoptes.rules.services import (
+    VersionConflict,
+    create_rule,
+    create_rule_version,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -332,4 +336,29 @@ def test_update_rule_metadata_rejects_invalid_severity(rules_repo):
 
     rule.refresh_from_db()
     assert rule.severity == Severity.MEDIUM
+    assert rule.versions.count() == 1
+
+
+def test_publish_rule_version_retries_after_conflict(rules_repo, monkeypatch):
+    rule = create_rule(name="Retry Rule", platform=Platform.WIZ_DEFEND)
+    original_create = create_rule_version
+    attempts = []
+
+    def flaky_create(**kwargs):
+        attempts.append(kwargs["version"])
+        if len(attempts) == 1:
+            raise VersionConflict("simulated concurrent publish")
+        return original_create(**kwargs)
+
+    monkeypatch.setattr("panoptes.rules.repository.create_rule_version", flaky_create)
+
+    version = publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+    )
+
+    assert attempts == ["0.1.0", "0.1.0"]
+    assert version.semver == "0.1.0"
+    assert version.commit_sha == _head(rules_repo)
     assert rule.versions.count() == 1

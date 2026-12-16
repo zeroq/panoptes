@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, transaction
 
 from panoptes.accounts.audit import record_audit
 from panoptes.rules.models import (
@@ -23,11 +23,17 @@ from panoptes.rules.models import (
     VersionBump,
 )
 from panoptes.rules.services import (
+    VERSION_CONFLICT_MESSAGE,
+    VERSION_RETRY_ATTEMPTS,
     VERSIONED_METADATA_FIELDS,
     VersionConflict,
+    conflict_backoff,
     create_rule,
     create_rule_version,
     format_semver,
+    is_lock_conflict,
+    is_semver_conflict,
+    lock_rule,
     parse_semver,
     set_rule_status,
 )
@@ -537,46 +543,77 @@ def publish_rule_version(
     rules_subdir: str = "rules",
     commit_message: str | None = None,
 ) -> RuleVersion:
-    latest = rule.latest_version
-    if metadata is None and latest is not None:
-        metadata = dict(latest.metadata or {})
-    if exceptions is None and latest is not None:
-        exceptions = [_serialize_exception(exc) for exc in latest.exceptions.all()]
+    """Commit a snapshot and create its version, serialized per rule.
 
-    if version is not None:
-        major, minor, patch = parse_semver(version)
-        if latest is not None and (major, minor, patch) <= (
-            latest.major,
-            latest.minor,
-            latest.patch,
-        ):
-            raise VersionConflict(f"{version} must be greater than current version {latest.semver}")
-        semver = format_semver(major, minor, patch)
-    else:
-        major, minor, patch = rule.next_semver(bump)
-        semver = format_semver(major, minor, patch)
+    The row lock covers version allocation, the Git commit, and the insert so
+    concurrent publishes cannot allocate the same semver. Automatic bumps are
+    retried against fresh state on backends without row-level locking.
+    """
+    bump_choice = VersionBump(bump)
+    last_error: Exception | None = None
+    for _attempt in range(1, VERSION_RETRY_ATTEMPTS + 1):
+        try:
+            with transaction.atomic():
+                locked = lock_rule(rule)
+                latest = locked.latest_version
+                snapshot_metadata = metadata
+                if snapshot_metadata is None and latest is not None:
+                    snapshot_metadata = dict(latest.metadata or {})
+                snapshot_exceptions = exceptions
+                if snapshot_exceptions is None and latest is not None:
+                    snapshot_exceptions = [
+                        _serialize_exception(exception) for exception in latest.exceptions.all()
+                    ]
 
-    commit_sha = commit_rule_snapshot(
-        rule=rule,
-        semver=semver,
-        body=body,
-        metadata=metadata,
-        exceptions=exceptions,
-        change_summary=change_summary,
-        repo_path=repo_path,
-        rules_subdir=rules_subdir,
-        commit_message=commit_message,
-    )
-    return create_rule_version(
-        rule=rule,
-        body=body,
-        version=semver,
-        metadata=metadata,
-        author=author,
-        commit_sha=commit_sha,
-        change_summary=change_summary,
-        exceptions=exceptions,
-    )
+                if version is not None:
+                    major, minor, patch = parse_semver(version)
+                    if latest is not None and (major, minor, patch) <= (
+                        latest.major,
+                        latest.minor,
+                        latest.patch,
+                    ):
+                        raise VersionConflict(
+                            f"{version} must be greater than current version {latest.semver}"
+                        )
+                else:
+                    major, minor, patch = locked.next_semver(bump_choice)
+                semver = format_semver(major, minor, patch)
+
+                commit_sha = commit_rule_snapshot(
+                    rule=locked,
+                    semver=semver,
+                    body=body,
+                    metadata=snapshot_metadata,
+                    exceptions=snapshot_exceptions,
+                    change_summary=change_summary,
+                    repo_path=repo_path,
+                    rules_subdir=rules_subdir,
+                    commit_message=commit_message,
+                )
+                return create_rule_version(
+                    rule=locked,
+                    body=body,
+                    version=semver,
+                    metadata=snapshot_metadata,
+                    author=author,
+                    commit_sha=commit_sha,
+                    change_summary=change_summary,
+                    exceptions=snapshot_exceptions,
+                )
+        except IntegrityError as exc:
+            if version is not None or not is_semver_conflict(exc):
+                raise
+            last_error = exc
+        except VersionConflict as exc:
+            if version is not None:
+                raise
+            last_error = exc
+        except OperationalError as exc:
+            if version is not None or not is_lock_conflict(exc):
+                raise
+            last_error = exc
+            conflict_backoff(_attempt)
+    raise VersionConflict(VERSION_CONFLICT_MESSAGE) from last_error
 
 
 def _normalize_tags(tags) -> list[str]:
@@ -611,7 +648,7 @@ def update_rule_metadata(
     """
     bump_choice = VersionBump(bump)
     with transaction.atomic():
-        locked = Rule.objects.select_for_update().get(pk=rule.pk)
+        locked = lock_rule(rule)
         latest = locked.latest_version
         if latest is None:
             raise VersionConflict("Publish an initial rule version before changing its metadata")

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import re
+import time
 
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, transaction
 
 from panoptes.accounts.audit import record_audit
 from panoptes.rules.models import (
@@ -15,10 +17,39 @@ from panoptes.rules.models import (
 )
 
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+SEMVER_CONSTRAINT = "unique_rule_semver"
+VERSION_RETRY_ATTEMPTS = 5
+VERSION_CONFLICT_MESSAGE = (
+    "Another version of this rule was published concurrently. Reload the rule and try again."
+)
+
+logger = logging.getLogger(__name__)
 
 
 class VersionConflict(ValueError):
     pass
+
+
+def lock_rule(rule: Rule) -> Rule:
+    """Re-read a rule under a row lock so version allocation sees fresh state."""
+    return Rule.objects.select_for_update().get(pk=rule.pk)
+
+
+def is_semver_conflict(exc: IntegrityError) -> bool:
+    message = str(exc)
+    return SEMVER_CONSTRAINT in message or (
+        "UNIQUE constraint failed" in message and "rules_ruleversion" in message
+    )
+
+
+def is_lock_conflict(exc: OperationalError) -> bool:
+    """SQLite raises this instead of blocking when a writer holds the table."""
+    message = str(exc).lower()
+    return "database table is locked" in message or "database is locked" in message
+
+
+def conflict_backoff(attempt: int) -> None:
+    time.sleep(min(0.05 * attempt, 0.25))
 
 
 # Fields whose changes must be captured by a new RuleVersion + Git commit.
@@ -82,7 +113,20 @@ def create_rule(
     return rule
 
 
-@transaction.atomic
+def _allocate_semver(rule: Rule, bump: VersionBump, version: str | None) -> tuple[int, int, int]:
+    if version is None:
+        return rule.next_semver(bump)
+    major, minor, patch = parse_semver(version)
+    latest = rule.latest_version
+    if latest is not None and (major, minor, patch) <= (
+        latest.major,
+        latest.minor,
+        latest.patch,
+    ):
+        raise VersionConflict(f"{version} must be greater than current version {latest.semver}")
+    return (major, minor, patch)
+
+
 def create_rule_version(
     *,
     rule: Rule,
@@ -95,46 +139,65 @@ def create_rule_version(
     change_summary: str = "",
     exceptions: list[dict] | None = None,
 ) -> RuleVersion:
-    bump_choice = VersionBump(bump)
-    if version is not None:
-        major, minor, patch = parse_semver(version)
-        latest = rule.latest_version
-        if latest is not None and (major, minor, patch) <= (
-            latest.major,
-            latest.minor,
-            latest.patch,
-        ):
-            raise VersionConflict(f"{version} must be greater than current version {latest.semver}")
-    else:
-        major, minor, patch = rule.next_semver(bump_choice)
+    """Create an immutable version, allocating the semver under a row lock.
 
-    actor = author if getattr(author, "is_authenticated", False) else None
-    rule_version = RuleVersion.objects.create(
-        rule=rule,
-        major=major,
-        minor=minor,
-        patch=patch,
-        body=body,
-        metadata=metadata or {},
-        commit_sha=commit_sha,
-        change_summary=change_summary,
-        author=actor,
-    )
-    for exception in exceptions or []:
-        payload = dict(exception)
-        payload.setdefault("created_by", actor)
-        RuleException.objects.create(rule_version=rule_version, **payload)
-    record_audit(
-        actor,
-        "rule.version_create",
-        target=rule_version,
-        metadata={
-            "rule_id": str(rule.pk),
-            "version": rule_version.semver,
-            "bump": "explicit" if version is not None else bump_choice.value,
-        },
-    )
-    return rule_version
+    Concurrent publishers are serialized on the ``Rule`` row. On backends
+    without row locking (SQLite) a lost update surfaces as an ``IntegrityError``
+    on the semver constraint; automatic bumps are retried against fresh state.
+    """
+    bump_choice = VersionBump(bump)
+    last_error: Exception | None = None
+    for attempt in range(1, VERSION_RETRY_ATTEMPTS + 1):
+        try:
+            with transaction.atomic():
+                locked = lock_rule(rule)
+                major, minor, patch = _allocate_semver(locked, bump_choice, version)
+
+                actor = author if getattr(author, "is_authenticated", False) else None
+                rule_version = RuleVersion.objects.create(
+                    rule=locked,
+                    major=major,
+                    minor=minor,
+                    patch=patch,
+                    body=body,
+                    metadata=metadata or {},
+                    commit_sha=commit_sha,
+                    change_summary=change_summary,
+                    author=actor,
+                )
+                for exception in exceptions or []:
+                    payload = dict(exception)
+                    payload.setdefault("created_by", actor)
+                    RuleException.objects.create(rule_version=rule_version, **payload)
+                record_audit(
+                    actor,
+                    "rule.version_create",
+                    target=rule_version,
+                    metadata={
+                        "rule_id": str(locked.pk),
+                        "version": rule_version.semver,
+                        "bump": "explicit" if version is not None else bump_choice.value,
+                    },
+                )
+                return rule_version
+        except IntegrityError as exc:
+            if version is not None or not is_semver_conflict(exc):
+                raise
+            last_error = exc
+            logger.info(
+                "Retrying rule version allocation after semver conflict",
+                extra={"rule_id": str(rule.pk), "attempt": attempt},
+            )
+        except OperationalError as exc:
+            if version is not None or not is_lock_conflict(exc):
+                raise
+            last_error = exc
+            logger.info(
+                "Retrying rule version allocation after database lock",
+                extra={"rule_id": str(rule.pk), "attempt": attempt},
+            )
+            conflict_backoff(attempt)
+    raise VersionConflict(VERSION_CONFLICT_MESSAGE) from last_error
 
 
 @transaction.atomic
