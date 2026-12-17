@@ -441,6 +441,48 @@ def test_sync_restores_rule_when_file_reappears(rules_repo):
     assert rule.status == RuleStatus.DRAFT
     assert result.updated == [str(metadata_path)]
     assert rule.pk not in [str(pk) for pk in result.archived]
+    assert AuditLog.objects.filter(action="rule.restore", target_id=str(rule.pk)).exists()
+    assert not AuditLog.objects.filter(action="rule.status_change", target_id=str(rule.pk)).exists()
+
+
+def test_sync_does_not_unarchive_rule_archived_while_still_in_git(rules_repo, engineer_user):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(name="Suspicious Login")
+    archive_rule(rule=rule, actor=engineer_user)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.ARCHIVED
+    assert result.skipped_archived_statuses == [str(metadata_path)]
+    assert result.updated == []
+    assert not AuditLog.objects.filter(
+        action="rule.status_change", target_id=str(rule.pk), metadata__status=RuleStatus.DRAFT.value
+    ).exists()
+    assert not AuditLog.objects.filter(action="rule.restore", target_id=str(rule.pk)).exists()
+
+
+def test_sync_reports_skipped_archived_status_in_dry_run_and_command(rules_repo, engineer_user):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(name="Suspicious Login")
+    archive_rule(rule=rule, actor=engineer_user)
+
+    dry_run = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+    assert dry_run.skipped_archived_statuses == [str(metadata_path)]
+    assert Rule.objects.get(pk=rule.pk).status == RuleStatus.ARCHIVED
+
+    stdout = StringIO()
+    call_command("panoptes_sync_git", repo_path=str(rules_repo), no_pull=True, stdout=stdout)
+    output = stdout.getvalue()
+    assert "skipped archived status: 1" in output
+    assert f"archived status kept: {metadata_path}" in output
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.ARCHIVED
 
 
 def test_sync_archives_rule_and_reports_it_in_command(rules_repo):

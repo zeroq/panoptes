@@ -13,6 +13,7 @@ from django.contrib.auth import get_user_model
 from django.db import IntegrityError, OperationalError, models, transaction
 
 from panoptes.accounts.audit import record_audit
+from panoptes.accounts.models import AuditLog
 from panoptes.rules.models import (
     ExceptionKind,
     Platform,
@@ -37,6 +38,7 @@ from panoptes.rules.services import (
     is_semver_conflict,
     lock_rule,
     parse_semver,
+    restore_rule,
     set_rule_status,
 )
 from panoptes.rules.tags import normalize_tags
@@ -78,6 +80,7 @@ class SyncResult:
     updated: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     archived: list[str] = field(default_factory=list)
+    skipped_archived_statuses: list[str] = field(default_factory=list)
     unmapped_authors: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -406,6 +409,19 @@ def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str, author=Non
     return create_rule_version(**kwargs)
 
 
+def _archived_by_git_sync(rule: Rule) -> bool:
+    entry = (
+        AuditLog.objects.filter(
+            action="rule.archive",
+            target_type=rule._meta.label_lower,
+            target_id=str(rule.pk),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    return bool(entry and (entry.metadata or {}).get("reason") == "git_sync")
+
+
 def _apply_spec(
     spec: RuleSpec,
     repo_path: Path,
@@ -447,9 +463,20 @@ def _apply_spec(
         _create_sync_version(rule, spec, commit_sha, author)
         return "created"
 
+    restored = False
+    if rule.status == RuleStatus.ARCHIVED and spec.status != RuleStatus.ARCHIVED:
+        # A DB archive wins over the status in rule.yaml. Only a rule that Git
+        # sync archived because its file had disappeared may be restored when
+        # that file reappears; manual archives are preserved and reported.
+        if not _archived_by_git_sync(rule):
+            return "skipped_archived_status"
+        restored = True
+        if not dry_run:
+            restore_rule(rule=rule, status=spec.status, actor=author)
+
     changed = _update_rule_fields(rule, spec, owner, dry_run=dry_run)
-    status_changed = False
-    if rule.status != spec.status:
+    status_changed = restored
+    if rule.status != spec.status and not restored:
         status_changed = True
         if not dry_run:
             set_rule_status(rule=rule, status=spec.status, actor=None)
@@ -494,7 +521,7 @@ def _record_archived_rules(
     archived: list[str] = []
     for rule in missing:
         if not dry_run:
-            archive_rule(rule=rule, actor=actor)
+            archive_rule(rule=rule, actor=actor, reason="git_sync")
         archived.append(str(rule.pk))
     return archived
 
@@ -536,7 +563,10 @@ def sync_rules(
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"{spec_path}: {exc}")
         else:
-            getattr(result, outcome).append(str(spec_path))
+            if outcome == "skipped_archived_status":
+                result.skipped_archived_statuses.append(str(spec_path))
+            else:
+                getattr(result, outcome).append(str(spec_path))
             if (
                 outcome in ("created", "updated")
                 and author_email

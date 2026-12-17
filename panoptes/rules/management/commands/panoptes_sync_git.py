@@ -55,6 +55,9 @@ class Command(BaseCommand):
             self.stdout.write("dry run: no changes written")
         for label in ("created", "updated", "skipped", "archived"):
             self.stdout.write(f"{label}: {len(getattr(result, label))}")
+        self.stdout.write(f"skipped archived status: {len(result.skipped_archived_statuses)}")
+        for path in result.skipped_archived_statuses:
+            self.stdout.write(f"archived status kept: {path}")
         for rule_id in result.archived:
             self.stdout.write(f"archived rule: {rule_id}")
         for email in result.unmapped_authors:

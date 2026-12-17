@@ -238,18 +238,21 @@ def _last_archived_status(rule: Rule) -> str:
 
 
 @transaction.atomic
-def archive_rule(*, rule: Rule, actor=None) -> Rule:
+def archive_rule(*, rule: Rule, actor=None, reason: str = "") -> Rule:
     """Soft-delete a rule; history and versions stay intact."""
     if rule.status == RuleStatus.ARCHIVED:
         return rule
     previous_status = str(rule.status)
     rule.status = RuleStatus.ARCHIVED
     rule.save(update_fields=["status", "updated_at"])
+    metadata = {"previous_status": previous_status}
+    if reason:
+        metadata["reason"] = reason
     record_audit(
         actor,
         "rule.archive",
         target=rule,
-        metadata={"previous_status": previous_status},
+        metadata=metadata,
     )
     return rule
 
