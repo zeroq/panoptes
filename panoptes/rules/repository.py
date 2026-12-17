@@ -114,12 +114,17 @@ def ensure_repository(repo_path: Path, *, remote_url: str = "", branch: str = "m
         return repo_path
     repo_path.parent.mkdir(parents=True, exist_ok=True)
     if remote_url:
-        subprocess.run(
-            ["git", "clone", "--branch", branch, remote_url, str(repo_path)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            subprocess.run(
+                ["git", "clone", "--branch", branch, remote_url, str(repo_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise RuleSyncError(
+                f"Git clone failed for branch {branch}: {_git_error_message(exc)}"
+            ) from exc
     else:
         repo_path.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -131,15 +136,43 @@ def ensure_repository(repo_path: Path, *, remote_url: str = "", branch: str = "m
     return repo_path
 
 
+def _git_error_message(exc: subprocess.CalledProcessError) -> str:
+    stderr = (exc.stderr or "").strip()
+    stdout = (exc.stdout or "").strip()
+    return stderr or stdout or f"git exited with status {exc.returncode}"
+
+
 def pull_repository(repo_path: Path, *, remote_url: str, branch: str) -> None:
     if not remote_url:
         return
+    status = _run_git(repo_path, "status", "--porcelain")
+    if status.stdout.strip():
+        raise RuleSyncError(
+            "Git rules repository has uncommitted changes; commit or discard them before syncing"
+        )
     remotes = _run_git(repo_path, "remote").stdout.split()
     if "origin" not in remotes:
         _run_git(repo_path, "remote", "add", "origin", remote_url)
-    _run_git(repo_path, "fetch", "origin")
-    _run_git(repo_path, "checkout", branch)
-    _run_git(repo_path, "pull", "--ff-only", "origin", branch)
+    try:
+        _run_git(repo_path, "fetch", "origin")
+    except subprocess.CalledProcessError as exc:
+        raise RuleSyncError(
+            f"Git fetch failed for branch {branch}: {_git_error_message(exc)}"
+        ) from exc
+    try:
+        _run_git(repo_path, "checkout", branch)
+    except subprocess.CalledProcessError as exc:
+        raise RuleSyncError(
+            f"Git checkout failed for branch {branch}: {_git_error_message(exc)}"
+        ) from exc
+    try:
+        _run_git(repo_path, "pull", "--ff-only", "origin", branch)
+    except subprocess.CalledProcessError as exc:
+        raise RuleSyncError(
+            f"Git pull failed for branch {branch}: the local and remote histories "
+            f"have diverged or the branch cannot be fast-forwarded. Resolve the "
+            f"repository manually before syncing. Details: {_git_error_message(exc)}"
+        ) from exc
 
 
 def current_commit_sha(repo_path: Path) -> str:
@@ -313,7 +346,7 @@ def _version_matches(version: RuleVersion, spec: RuleSpec) -> bool:
     return existing == incoming
 
 
-def _update_rule_fields(rule: Rule, spec: RuleSpec, owner) -> list[str]:
+def _update_rule_fields(rule: Rule, spec: RuleSpec, owner, *, dry_run: bool = False) -> list[str]:
     changed = []
     for field_name, value in (
         ("name", spec.name),
@@ -322,12 +355,14 @@ def _update_rule_fields(rule: Rule, spec: RuleSpec, owner) -> list[str]:
         ("tags", normalize_tags(list(spec.tags))),
     ):
         if getattr(rule, field_name) != value:
-            setattr(rule, field_name, value)
+            if not dry_run:
+                setattr(rule, field_name, value)
             changed.append(field_name)
     if spec.owner is not None and rule.owner_id != getattr(owner, "pk", None):
-        rule.owner = owner
+        if not dry_run:
+            rule.owner = owner
         changed.append("owner")
-    if changed:
+    if changed and not dry_run:
         rule.save(update_fields=[*changed, "updated_at"])
     return changed
 
@@ -346,7 +381,7 @@ def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str) -> RuleVer
     return create_rule_version(**kwargs)
 
 
-def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str) -> str:
+def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str, *, dry_run: bool = False) -> str:
     owner = None
     if spec.owner is not None:
         user_model = get_user_model()
@@ -364,6 +399,8 @@ def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str) -> str:
         )
 
     if rule is None:
+        if dry_run:
+            return "created"
         rule = create_rule(
             rule_id=spec.rule_id,
             name=spec.name,
@@ -378,17 +415,19 @@ def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str) -> str:
         _create_sync_version(rule, spec, commit_sha)
         return "created"
 
-    changed = _update_rule_fields(rule, spec, owner)
+    changed = _update_rule_fields(rule, spec, owner, dry_run=dry_run)
     status_changed = False
     if rule.status != spec.status:
-        set_rule_status(rule=rule, status=spec.status, actor=None)
         status_changed = True
+        if not dry_run:
+            set_rule_status(rule=rule, status=spec.status, actor=None)
 
     latest = rule.latest_version
     if latest is not None and _version_matches(latest, spec):
         return "updated" if changed or status_changed else "skipped"
 
-    _create_sync_version(rule, spec, commit_sha)
+    if not dry_run:
+        _create_sync_version(rule, spec, commit_sha)
     return "updated"
 
 
@@ -396,6 +435,8 @@ def _record_archived_rules(
     seen_rule_ids: set[str],
     seen_rule_keys: set[tuple[str, str]],
     actor=None,
+    *,
+    dry_run: bool = False,
 ) -> list[str]:
     """Archive rules previously synced from Git that no longer have a file.
 
@@ -420,7 +461,8 @@ def _record_archived_rules(
 
     archived: list[str] = []
     for rule in missing:
-        archive_rule(rule=rule, actor=actor)
+        if not dry_run:
+            archive_rule(rule=rule, actor=actor)
         archived.append(str(rule.pk))
     return archived
 
@@ -432,6 +474,7 @@ def sync_rules(
     branch: str | None = None,
     pull: bool = True,
     rules_subdir: str = "rules",
+    dry_run: bool = False,
 ) -> SyncResult:
     path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
     url = settings.PANOPTES_RULES_GIT_URL if remote_url is None else remote_url
@@ -447,7 +490,7 @@ def sync_rules(
     for spec_path in discover_rule_files(path, rules_subdir):
         try:
             spec = load_rule_spec(spec_path, path)
-            outcome = _apply_spec(spec, path, commit_sha)
+            outcome = _apply_spec(spec, path, commit_sha, dry_run=dry_run)
             if spec.rule_id:
                 seen_rule_ids.add(str(spec.rule_id))
             else:
@@ -461,9 +504,7 @@ def sync_rules(
 
     # Rules that no longer exist in Git are archived, never deleted, so history
     # stays intact and they can be restored if the file reappears.
-    result.archived = _record_archived_rules(seen_rule_ids, seen_rule_keys)
-    return result
-
+    result.archived = _record_archived_rules(seen_rule_ids, seen_rule_keys, dry_run=dry_run)
     return result
 
 

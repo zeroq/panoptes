@@ -32,6 +32,11 @@ class Command(BaseCommand):
             default="rules",
             help="Directory inside the repository that contains rule metadata (default: rules).",
         )
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Report what would be created, updated, skipped, or archived without writing.",
+        )
 
     def handle(self, *args, **options):
         try:
@@ -41,10 +46,13 @@ class Command(BaseCommand):
                 branch=options["branch"],
                 pull=not options["no_pull"],
                 rules_subdir=options["rules_subdir"],
+                dry_run=options["dry_run"],
             )
         except Exception as exc:  # noqa: BLE001
             raise CommandError(str(exc)) from exc
 
+        if options["dry_run"]:
+            self.stdout.write("dry run: no changes written")
         for label in ("created", "updated", "skipped", "archived"):
             self.stdout.write(f"{label}: {len(getattr(result, label))}")
         for rule_id in result.archived:

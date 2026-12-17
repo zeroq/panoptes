@@ -10,6 +10,7 @@ from django.utils.text import slugify
 from panoptes.accounts.models import AuditLog
 from panoptes.rules.models import Platform, Rule, RuleStatus, Severity
 from panoptes.rules.repository import (
+    RuleSyncError,
     publish_rule_version,
     sync_rules,
     update_rule_metadata,
@@ -501,3 +502,98 @@ def test_sync_handles_rename_preserving_id_without_duplicate(rules_repo):
     assert rule.status == RuleStatus.DRAFT
     assert result.archived == []
     assert result.updated == [str(new_path)]
+
+
+def test_sync_dry_run_reports_without_writing(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+
+    preview = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+    assert preview.created == [str(metadata_path)]
+    assert preview.updated == []
+    assert preview.errors == []
+    assert Rule.objects.count() == 0
+
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.versions.count() == 1
+
+    write_rule(rules_repo, body="event_simpleName=UserLogonFailed AND x=1")
+    _commit(rules_repo, "update query")
+    preview = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+    assert preview.updated == [str(metadata_path)]
+    rule.refresh_from_db()
+    assert rule.versions.count() == 1
+    assert rule.latest_version.body == "event_simpleName=UserLogonFailed"
+
+    sync_rules(repo_path=rules_repo, pull=False)
+    preview = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+    assert preview.skipped == [str(metadata_path)]
+
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+    preview = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+    assert preview.archived == [str(rule.pk)]
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.DRAFT
+
+
+def test_sync_command_dry_run_reports_without_writing(rules_repo):
+    write_rule(rules_repo)
+    _commit(rules_repo)
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        dry_run=True,
+        stdout=stdout,
+    )
+
+    output = stdout.getvalue()
+    assert "dry run: no changes written" in output
+    assert "created: 1" in output
+    assert Rule.objects.count() == 0
+
+
+def _init_remote_with_rule(tmp_path, name="Suspicious Login"):
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-b", "main")
+    write_rule(seed, name=name)
+    _commit(seed)
+    _git(seed, "remote", "add", "origin", str(bare))
+    _git(seed, "push", "-u", "origin", "main")
+    return bare, seed
+
+
+def test_sync_rejects_dirty_working_tree_on_pull(tmp_path):
+    bare, _seed = _init_remote_with_rule(tmp_path)
+    local = tmp_path / "local"
+    sync_rules(repo_path=local, remote_url=str(bare), branch="main")
+    (local / "dirty.txt").write_text("uncommitted", encoding="utf-8")
+
+    with pytest.raises(RuleSyncError, match="uncommitted changes"):
+        sync_rules(repo_path=local, remote_url=str(bare), branch="main")
+
+
+def test_sync_reports_diverged_branch_clearly(tmp_path):
+    bare, seed = _init_remote_with_rule(tmp_path)
+    local = tmp_path / "local"
+    sync_rules(repo_path=local, remote_url=str(bare), branch="main")
+
+    # Remote gains a commit.
+    write_rule(seed, body="event_simpleName=UserLogonFailed AND remote=1")
+    _commit(seed, "remote change")
+    _git(seed, "push", "origin", "main")
+
+    # Local gains a different commit, so histories diverge.
+    (local / "local.txt").write_text("local", encoding="utf-8")
+    _commit(local, "local change")
+
+    with pytest.raises(RuleSyncError, match="diverged"):
+        sync_rules(repo_path=local, remote_url=str(bare), branch="main")
