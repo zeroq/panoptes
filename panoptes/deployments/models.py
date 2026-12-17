@@ -194,6 +194,13 @@ class Deployment(models.Model):
             models.Index(fields=["rule", "target", "-created_at"]),
             models.Index(fields=["status"]),
         ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["rule", "target"],
+                condition=models.Q(status__in=["pending", "running"]),
+                name="unique_active_deployment_per_rule_target",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.get_action_display()} {self.rule} v{self.rule_version.semver}"

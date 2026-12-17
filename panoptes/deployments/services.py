@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from panoptes.accounts.audit import record_audit
@@ -46,6 +46,24 @@ def _current_deployment(rule: Rule, target: DeploymentTarget) -> Deployment | No
     )
 
 
+ACTIVE_DEPLOYMENT_STATUSES = (
+    DeploymentStatus.PENDING,
+    DeploymentStatus.RUNNING,
+)
+
+
+def _active_deployment(rule: Rule, target: DeploymentTarget) -> Deployment | None:
+    return (
+        Deployment.objects.filter(
+            rule=rule,
+            target=target,
+            status__in=ACTIVE_DEPLOYMENT_STATUSES,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
 @transaction.atomic
 def _request_deployment(
     *,
@@ -67,23 +85,36 @@ def _request_deployment(
         rule=rule,
         target=target,
     )
+    active = _active_deployment(rule, target)
+    if active is not None:
+        raise DeploymentConflict(
+            f"A {active.get_action_display().lower()} is already "
+            f"{active.get_status_display().lower()} for this rule and target; "
+            "wait for it to finish before requesting another action"
+        )
     if previous_deployment is None:
         previous_deployment = (
             Deployment.objects.filter(rule=rule, target=target).order_by("-created_at").first()
         )
 
-    deployment = Deployment.objects.create(
-        rule=rule,
-        rule_version=rule_version,
-        target=target,
-        action=action,
-        status=DeploymentStatus.PENDING,
-        enabled=enabled,
-        message=message,
-        requested_by=actor if getattr(actor, "is_authenticated", False) else None,
-        previous_deployment=previous_deployment,
-        rollback_of=rollback_of,
-    )
+    try:
+        with transaction.atomic():
+            deployment = Deployment.objects.create(
+                rule=rule,
+                rule_version=rule_version,
+                target=target,
+                action=action,
+                status=DeploymentStatus.PENDING,
+                enabled=enabled,
+                message=message,
+                requested_by=actor if getattr(actor, "is_authenticated", False) else None,
+                previous_deployment=previous_deployment,
+                rollback_of=rollback_of,
+            )
+    except IntegrityError as exc:
+        raise DeploymentConflict(
+            "Another deployment request for this rule and target is already pending or running"
+        ) from exc
 
     state.status = DeploymentStatus.PENDING
     state.desired_enabled = enabled

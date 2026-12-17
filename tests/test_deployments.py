@@ -7,12 +7,14 @@ from asgiref.testing import ApplicationCommunicator
 from channels.layers import get_channel_layer
 from channels.routing import URLRouter
 from django.core.management import call_command
+from django.db import IntegrityError, transaction
 from django.urls import reverse
 
 from panoptes.accounts.models import AuditLog
 from panoptes.connectors.base import ConnectorTransientError, DeploymentResult, RemoteRuleState
 from panoptes.deployments import services
 from panoptes.deployments.drift import compare_remote_state
+from panoptes.deployments.errors import DeploymentConflict
 from panoptes.deployments.models import (
     Deployment,
     DeploymentAction,
@@ -359,6 +361,148 @@ def test_drift_check_synced_state_clears_drift(rule, version, target, engineer_u
     assert state.status == DeploymentStatus.SYNCED
     assert state.drift == {}
     assert state.last_checked_at is not None
+
+
+def test_duplicate_deploy_rejected_while_pending(rule, version, target, engineer_user):
+    first = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    with pytest.raises(DeploymentConflict, match="A deploy is already pending"):
+        services.request_deploy(
+            rule=rule,
+            target=target,
+            rule_version=version,
+            actor=engineer_user,
+        )
+
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 1
+    assert AuditLog.objects.filter(action="deployment.request").count() == 1
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    assert state.status == DeploymentStatus.PENDING
+    first.refresh_from_db()
+    assert first.status == DeploymentStatus.PENDING
+
+
+def test_rollback_rejected_while_deployment_running(rule, version, target, engineer_user):
+    first = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    services.mark_running(first)
+
+    with pytest.raises(DeploymentConflict, match="A deploy is already in progress"):
+        services.request_rollback(
+            rule=rule,
+            target=target,
+            rule_version=version,
+            actor=engineer_user,
+        )
+
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 1
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    assert state.status == DeploymentStatus.RUNNING
+
+
+def test_drift_check_rejected_while_request_active(rule, version, target, engineer_user):
+    services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    state.remote_id = "remote-1"
+    state.current_version = version
+    state.save(update_fields=["remote_id", "current_version"])
+
+    with pytest.raises(DeploymentConflict, match="A deploy is already pending"):
+        services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 1
+
+
+def test_duplicate_drift_check_rejected_until_terminal(rule, version, target, engineer_user):
+    state = DeploymentState.objects.create(
+        rule=rule,
+        target=target,
+        current_version=version,
+        remote_id="remote-1",
+        status=DeploymentStatus.SYNCED,
+    )
+    first = services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    with pytest.raises(DeploymentConflict, match="A drift check is already pending"):
+        services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    services.fail_deployment(first, ConnectorTransientError("vendor timeout"))
+    state.refresh_from_db()
+    assert state.status == DeploymentStatus.FAILED
+    second = services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+    assert second.status == DeploymentStatus.PENDING
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 2
+
+
+def test_request_allowed_after_failed_deployment(rule, version, target, engineer_user):
+    first = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    services.fail_deployment(first, ConnectorTransientError("vendor timeout"))
+
+    second = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    assert second.pk != first.pk
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 2
+    assert AuditLog.objects.filter(action="deployment.request").count() == 2
+
+
+def test_queue_all_drift_checks_skips_busy_target(rule, version, target, engineer_user):
+    state = DeploymentState.objects.create(
+        rule=rule,
+        target=target,
+        current_version=version,
+        remote_id="remote-1",
+        status=DeploymentStatus.SYNCED,
+    )
+    services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    queued = services.queue_all_drift_checks()
+
+    assert queued == []
+    state.refresh_from_db()
+    assert state.status == DeploymentStatus.PENDING
+
+
+def test_database_rejects_second_active_deployment(rule, version, target, engineer_user):
+    services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    with pytest.raises(IntegrityError):
+        with transaction.atomic():
+            Deployment.objects.create(
+                rule=rule,
+                rule_version=version,
+                target=target,
+                action=DeploymentAction.DEPLOY,
+                status=DeploymentStatus.RUNNING,
+            )
 
 
 def test_deployment_history_cannot_be_deleted(rule, version, target, engineer_user):
