@@ -7,6 +7,9 @@
 - Git repo initialized on `main`; `.env`, `.venv`, `db.sqlite3`, `rules_repo/`, `.cache/` are ignored.
 - **Git object format is SHA-256** (`git rev-parse --show-object-format` → `sha256`), so commit IDs are 64 hex characters, not 40. Never assume SHA-1 length: `RuleVersion.commit_sha` stores up to 64 chars and metadata accepts 7–64 hex characters.
 
+## Agent workflow
+- When spawning subagents or creating git worktrees, keep them inside the project directory under a temporary ignored location (for example `.cache/worktrees/<name>`) and remove them after merging. Do not create worktrees outside the repository.
+
 ## Source of truth
 - `STYLEGUIDE.md` — UI/UX source of truth (dark-only palette, keyboard shortcuts, icons, `<dialog>` rules). Follow it; don't re-derive styling.
 - `.env.example` — canonical env var names/defaults. Copy to `.env`; never hardcode secrets.
