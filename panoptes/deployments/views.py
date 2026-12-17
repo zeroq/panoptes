@@ -15,7 +15,7 @@ from panoptes.deployments.tasks import (
     check_deployment_drift,
     deploy_rule_deployment,
 )
-from panoptes.rules.models import Rule, RuleVersion
+from panoptes.rules.models import Rule, RuleStatus, RuleVersion
 
 
 def _target(rule: Rule, target_id) -> DeploymentTarget:
@@ -40,6 +40,9 @@ def _version(rule: Rule, version_id=None) -> RuleVersion:
 @require_POST
 def request_deploy(request, rule_id):
     rule = get_object_or_404(Rule, pk=rule_id)
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(request, "Cannot deploy an archived rule; restore or unarchive it first.")
+        return redirect("rules:detail", pk=rule.pk)
     form = DeployRequestForm(request.POST)
     if not form.is_valid():
         messages.error(request, "Choose a valid deployment target and version.")
@@ -71,6 +74,9 @@ def request_deploy(request, rule_id):
 @require_POST
 def request_rollback(request, rule_id):
     rule = get_object_or_404(Rule, pk=rule_id)
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(request, "Cannot roll back an archived rule; restore or unarchive it first.")
+        return redirect("rules:detail", pk=rule.pk)
     form = RollbackRequestForm(request.POST)
     if not form.is_valid():
         messages.error(request, "Choose a valid target and version to roll back to.")

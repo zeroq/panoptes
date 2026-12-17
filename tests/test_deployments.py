@@ -648,3 +648,110 @@ def test_websocket_consumer_sends_snapshot_and_progress(version, target, enginee
         await communicator.disconnect()
 
     asyncio.run(run())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deploy_view_blocks_archived_rule(rule, engineer_user, client, target, version):
+    """Deploy request for an archived rule must be blocked."""
+    from panoptes.rules.services import archive_rule
+
+    # Archive the rule
+    archive_rule(rule=rule, actor=engineer_user)
+
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("deployments:deploy", args=[rule.pk]),
+        {"target_id": str(target.pk), "version_id": str(version.pk)},
+    )
+
+    assert response.status_code == 302
+    # No deployment row should be created
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_rollback_view_blocks_archived_rule(rule, engineer_user, client, target, version):
+    """Rollback request for an archived rule must be blocked."""
+    from panoptes.rules.services import archive_rule
+
+    # Archive the rule
+    archive_rule(rule=rule, actor=engineer_user)
+
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("deployments:rollback", args=[rule.pk]),
+        {"target_id": str(target.pk), "version_id": str(version.pk)},
+    )
+
+    assert response.status_code == 302
+    # No deployment row should be created
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 0
+
+
+def test_deploy_service_blocks_archived_rule(rule, version, target, engineer_user):
+    from panoptes.rules.services import archive_rule
+
+    # Archive the rule
+    archive_rule(rule=rule, actor=engineer_user)
+
+    with pytest.raises(DeploymentConflict, match="Cannot perform this action on an archived rule"):
+        services.request_deploy(
+            rule=rule,
+            target=target,
+            rule_version=version,
+            actor=engineer_user,
+        )
+
+
+def test_rollback_service_blocks_archived_rule(rule, version, target, engineer_user):
+    from panoptes.rules.services import archive_rule
+
+    # Archive the rule
+    archive_rule(rule=rule, actor=engineer_user)
+
+    with pytest.raises(DeploymentConflict, match="Cannot perform this action on an archived rule"):
+        services.request_rollback(
+            rule=rule,
+            target=target,
+            rule_version=version,
+            actor=engineer_user,
+        )
+
+
+def test_drift_check_allowed_for_archived_rule(rule, version, target, engineer_user):
+    from panoptes.rules.services import archive_rule
+
+    state = DeploymentState.objects.create(
+        rule=rule,
+        target=target,
+        current_version=version,
+        remote_id="remote-1",
+        status=DeploymentStatus.SYNCED,
+    )
+    archive_rule(rule=rule, actor=engineer_user)
+
+    deployment = services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    assert deployment.action == DeploymentAction.DRIFT_CHECK
+    state.refresh_from_db()
+    assert state.status == DeploymentStatus.PENDING
+
+
+@pytest.mark.django_db(transaction=True)
+def test_deploy_service_allows_non_archived_rule(rule, version, target, engineer_user):
+    # Rule starts as DRAFT (not archived), so deploy should succeed
+    # Clean up any existing deployments for this rule/target
+    Deployment.objects.filter(rule=rule, target=target).delete()
+    DeploymentState.objects.filter(rule=rule, target=target).delete()
+
+    deployment = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    assert deployment.status == DeploymentStatus.PENDING
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 1

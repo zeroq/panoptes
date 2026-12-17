@@ -17,7 +17,7 @@ from panoptes.deployments.models import (
     DeploymentStatus,
     DeploymentTarget,
 )
-from panoptes.rules.models import Rule, RuleVersion
+from panoptes.rules.models import Rule, RuleStatus, RuleVersion
 
 
 def remote_state_to_dict(remote_state: RemoteRuleState) -> dict:
@@ -137,6 +137,14 @@ def _request_deployment(
     return deployment
 
 
+def _ensure_not_archived(rule: Rule) -> None:
+    if rule.status == RuleStatus.ARCHIVED:
+        raise DeploymentConflict(
+            "Cannot perform this action on an archived rule; "
+            "restore it to a non-archived status first"
+        )
+
+
 def request_deploy(
     *,
     rule: Rule,
@@ -146,6 +154,7 @@ def request_deploy(
     enabled: bool = True,
     message: str = "",
 ) -> Deployment:
+    _ensure_not_archived(rule)
     return _request_deployment(
         rule=rule,
         target=target,
@@ -165,6 +174,7 @@ def request_rollback(
     actor=None,
     message: str = "",
 ) -> Deployment:
+    _ensure_not_archived(rule)
     current = _current_deployment(rule, target)
     return _request_deployment(
         rule=rule,
