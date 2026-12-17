@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, OperationalError, transaction
+from django.db import IntegrityError, OperationalError, models, transaction
 
 from panoptes.accounts.audit import record_audit
 from panoptes.rules.models import (
@@ -28,6 +28,7 @@ from panoptes.rules.services import (
     VERSIONED_METADATA_FIELDS,
     ArchivedRuleError,
     VersionConflict,
+    archive_rule,
     conflict_backoff,
     create_rule,
     create_rule_version,
@@ -76,6 +77,7 @@ class SyncResult:
     created: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    archived: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -390,6 +392,39 @@ def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str) -> str:
     return "updated"
 
 
+def _record_archived_rules(
+    seen_rule_ids: set[str],
+    seen_rule_keys: set[tuple[str, str]],
+    actor=None,
+) -> list[str]:
+    """Archive rules previously synced from Git that no longer have a file.
+
+    Files disappearing from Git never delete history — the rule is archived
+    (read-only, hidden from the catalog) so it can be restored if it reappears.
+    Rules without a Git ``id`` are matched by ``(platform, name)``. Only rules
+    that were ever committed to Git are considered; rules that only exist in the
+    database (never published) are left untouched.
+    """
+    missing = (
+        Rule.objects.exclude(status=RuleStatus.ARCHIVED)
+        .filter(versions__commit_sha__gt="")
+        .distinct()
+    )
+    if seen_rule_ids:
+        missing = missing.exclude(pk__in=seen_rule_ids)
+    if seen_rule_keys:
+        q = models.Q()
+        for platform, name in seen_rule_keys:
+            q |= models.Q(platform=platform, name=name)
+        missing = missing.exclude(q)
+
+    archived: list[str] = []
+    for rule in missing:
+        archive_rule(rule=rule, actor=actor)
+        archived.append(str(rule.pk))
+    return archived
+
+
 def sync_rules(
     *,
     repo_path: Path | str | None = None,
@@ -407,16 +442,28 @@ def sync_rules(
 
     result = SyncResult()
     commit_sha = current_commit_sha(path)
+    seen_rule_ids: set[str] = set()
+    seen_rule_keys: set[tuple[str, str]] = set()
     for spec_path in discover_rule_files(path, rules_subdir):
         try:
             spec = load_rule_spec(spec_path, path)
             outcome = _apply_spec(spec, path, commit_sha)
+            if spec.rule_id:
+                seen_rule_ids.add(str(spec.rule_id))
+            else:
+                seen_rule_keys.add((str(spec.platform), str(spec.name)))
         except (RuleSyncError, VersionConflict) as exc:
             result.errors.append(f"{spec_path}: {exc}")
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"{spec_path}: {exc}")
         else:
             getattr(result, outcome).append(str(spec_path))
+
+    # Rules that no longer exist in Git are archived, never deleted, so history
+    # stays intact and they can be restored if the file reappears.
+    result.archived = _record_archived_rules(seen_rule_ids, seen_rule_keys)
+    return result
+
     return result
 
 

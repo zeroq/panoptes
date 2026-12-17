@@ -45,8 +45,10 @@ class Command(BaseCommand):
         except Exception as exc:  # noqa: BLE001
             raise CommandError(str(exc)) from exc
 
-        for label in ("created", "updated", "skipped"):
+        for label in ("created", "updated", "skipped", "archived"):
             self.stdout.write(f"{label}: {len(getattr(result, label))}")
+        for rule_id in result.archived:
+            self.stdout.write(f"archived rule: {rule_id}")
         for error in result.errors:
             self.stderr.write(f"error: {error}")
 

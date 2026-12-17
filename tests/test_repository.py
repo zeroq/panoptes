@@ -1,4 +1,5 @@
 import subprocess
+import uuid
 from io import StringIO
 
 import pytest
@@ -7,7 +8,7 @@ from django.core.management import call_command
 from django.utils.text import slugify
 
 from panoptes.accounts.models import AuditLog
-from panoptes.rules.models import Platform, Rule, Severity
+from panoptes.rules.models import Platform, Rule, RuleStatus, Severity
 from panoptes.rules.repository import (
     publish_rule_version,
     sync_rules,
@@ -15,6 +16,7 @@ from panoptes.rules.repository import (
 )
 from panoptes.rules.services import (
     VersionConflict,
+    archive_rule,
     create_rule,
     create_rule_version,
 )
@@ -373,3 +375,129 @@ def test_sync_normalizes_and_indexes_tags(rules_repo):
     rule = Rule.objects.get(name="Suspicious Login")
     assert rule.tags == ["identity", "cloud"]
     assert set(rule.tag_links.values_list("name", flat=True)) == {"identity", "cloud"}
+
+
+def test_sync_archives_rule_removed_from_git(rules_repo, engineer_user):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.status == RuleStatus.DRAFT
+
+    # Remove the rule file from Git
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.ARCHIVED
+    assert result.archived == [str(rule.pk)]
+    assert AuditLog.objects.filter(action="rule.archive", target_id=str(rule.pk)).exists()
+
+
+def test_sync_does_not_rearchive(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    archive_rule(rule=rule, actor=None)
+
+    # Remove the file again; rule already archived, nothing changes
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule again")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert result.archived == []
+    assert AuditLog.objects.filter(action="rule.archive").count() == 1
+
+
+def test_sync_restores_rule_when_file_reappears(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+    sync_rules(repo_path=rules_repo, pull=False)
+    assert Rule.objects.get(pk=rule.pk).status == RuleStatus.ARCHIVED
+
+    write_rule(rules_repo)
+    _commit(rules_repo, "restore file")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.DRAFT
+    assert result.updated == [str(metadata_path)]
+    assert rule.pk not in [str(pk) for pk in result.archived]
+
+
+def test_sync_archives_rule_and_reports_it_in_command(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    call_command("panoptes_sync_git", repo_path=str(rules_repo), no_pull=True, stdout=StringIO())
+    rule = Rule.objects.get(name="Suspicious Login")
+
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        stdout=stdout,
+    )
+
+    output = stdout.getvalue()
+    assert "archived: 1" in output
+    assert f"archived rule: {rule.pk}" in output
+
+
+def test_sync_does_not_archive_rule_never_committed_to_git(rules_repo):
+    local_rule = create_rule(
+        name="Local Only Rule",
+        platform=Platform.CROWDSTRIKE,
+        severity=Severity.LOW,
+    )
+    write_rule(rules_repo)
+    _commit(rules_repo)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    local_rule.refresh_from_db()
+    assert local_rule.status == RuleStatus.DRAFT
+    assert result.archived == []
+
+
+def test_sync_handles_rename_preserving_id_without_duplicate(rules_repo):
+    rule_id = str(uuid.uuid4())
+    old_path = write_rule(rules_repo, name="Old Name", extra={"id": rule_id})
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(pk=rule_id)
+    assert rule.name == "Old Name"
+
+    old_path.unlink()
+    (old_path.parent / "query.cql").unlink()
+    new_path = write_rule(rules_repo, name="New Name", extra={"id": rule_id})
+    _commit(rules_repo, "rename rule")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert Rule.objects.count() == 1
+    rule.refresh_from_db()
+    assert rule.name == "New Name"
+    assert rule.status == RuleStatus.DRAFT
+    assert result.archived == []
+    assert result.updated == [str(new_path)]
