@@ -804,82 +804,108 @@ def update_rule_metadata(
     """Update versioned Rule metadata through a new RuleVersion and Git commit.
 
     Stable identity (`id`, `platform`, `created_by`) and lifecycle fields
-    (`status`, `owner`) are intentionally not handled here.
+    (`status`, `owner`) are intentionally not handled here. Retries automatic
+    bumps against fresh state when a concurrent publish or lock conflict occurs.
     """
     bump_choice = VersionBump(bump)
-    with transaction.atomic():
-        locked = lock_rule(rule)
-        if locked.status == RuleStatus.ARCHIVED:
-            raise ArchivedRuleError("Archived rules cannot be edited. Restore the rule first.")
-        latest = locked.latest_version
-        if latest is None:
-            raise VersionConflict("Publish an initial rule version before changing its metadata")
-
-        proposed = {
-            "name": locked.name if name is None else str(name).strip(),
-            "description": (locked.description if description is None else str(description)),
-            "severity": (locked.severity if severity is None else Severity(severity).value),
-            "tags": normalize_tags(locked.tags if tags is None else tags),
-        }
-        if not proposed["name"]:
-            raise ValueError("Rule name cannot be empty")
-        if len(proposed["name"]) > 200:
-            raise ValueError("Rule name cannot exceed 200 characters")
-
-        changed = [
-            field_name
-            for field_name in VERSIONED_METADATA_FIELDS
-            if getattr(locked, field_name) != proposed[field_name]
-        ]
-        if not changed:
-            return latest
-
-        previous = {field_name: getattr(locked, field_name) for field_name in changed}
-        major, minor, patch = locked.next_semver(bump_choice)
-        semver = format_semver(major, minor, patch)
-        summary = change_summary or f"Metadata updated: {', '.join(changed)}"
-
-        for field_name in changed:
-            setattr(locked, field_name, proposed[field_name])
+    last_error: Exception | None = None
+    for attempt in range(1, VERSION_RETRY_ATTEMPTS + 1):
         try:
-            commit_sha = commit_rule_snapshot(
-                rule=locked,
-                semver=semver,
-                body=latest.body,
-                metadata=dict(latest.metadata or {}),
-                exceptions=[
-                    _serialize_exception(exception) for exception in latest.exceptions.all()
-                ],
-                change_summary=summary,
-                repo_path=repo_path,
-                rules_subdir=rules_subdir,
-                commit_message=commit_message or f"rule: update metadata for {locked.name}",
-            )
-        except Exception:
-            for field_name, value in previous.items():
-                setattr(locked, field_name, value)
-            raise
+            with transaction.atomic():
+                locked = lock_rule(rule)
+                if locked.status == RuleStatus.ARCHIVED:
+                    raise ArchivedRuleError(
+                        "Archived rules cannot be edited. Restore the rule first."
+                    )
+                latest = locked.latest_version
+                if latest is None:
+                    raise VersionConflict(
+                        "Publish an initial rule version before changing its metadata"
+                    )
 
-        locked.save(update_fields=[*changed, "updated_at"])
-        version = create_rule_version(
-            rule=locked,
-            body=latest.body,
-            version=semver,
-            metadata=dict(latest.metadata or {}),
-            author=author,
-            commit_sha=commit_sha,
-            change_summary=summary,
-            exceptions=[_serialize_exception(exception) for exception in latest.exceptions.all()],
-        )
-        record_audit(
-            author,
-            "rule.metadata_update",
-            target=locked,
-            metadata={
-                "version": semver,
-                "changed": changed,
-                "previous": previous,
-                "current": {field_name: proposed[field_name] for field_name in changed},
-            },
-        )
-        return version
+                proposed = {
+                    "name": locked.name if name is None else str(name).strip(),
+                    "description": (
+                        locked.description if description is None else str(description)
+                    ),
+                    "severity": (locked.severity if severity is None else Severity(severity).value),
+                    "tags": normalize_tags(locked.tags if tags is None else tags),
+                }
+                if not proposed["name"]:
+                    raise ValueError("Rule name cannot be empty")
+                if len(proposed["name"]) > 200:
+                    raise ValueError("Rule name cannot exceed 200 characters")
+
+                changed = [
+                    field_name
+                    for field_name in VERSIONED_METADATA_FIELDS
+                    if getattr(locked, field_name) != proposed[field_name]
+                ]
+                if not changed:
+                    return latest
+
+                previous = {field_name: getattr(locked, field_name) for field_name in changed}
+                major, minor, patch = locked.next_semver(bump_choice)
+                semver = format_semver(major, minor, patch)
+                summary = change_summary or f"Metadata updated: {', '.join(changed)}"
+
+                for field_name in changed:
+                    setattr(locked, field_name, proposed[field_name])
+                try:
+                    commit_sha = commit_rule_snapshot(
+                        rule=locked,
+                        semver=semver,
+                        body=latest.body,
+                        metadata=dict(latest.metadata or {}),
+                        exceptions=[
+                            _serialize_exception(exception) for exception in latest.exceptions.all()
+                        ],
+                        change_summary=summary,
+                        repo_path=repo_path,
+                        rules_subdir=rules_subdir,
+                        commit_message=commit_message or f"rule: update metadata for {locked.name}",
+                    )
+                except Exception:
+                    for field_name, value in previous.items():
+                        setattr(locked, field_name, value)
+                    raise
+
+                locked.save(update_fields=[*changed, "updated_at"])
+                version = create_rule_version(
+                    rule=locked,
+                    body=latest.body,
+                    version=semver,
+                    metadata=dict(latest.metadata or {}),
+                    author=author,
+                    commit_sha=commit_sha,
+                    change_summary=summary,
+                    exceptions=[
+                        _serialize_exception(exception) for exception in latest.exceptions.all()
+                    ],
+                )
+                record_audit(
+                    author,
+                    "rule.metadata_update",
+                    target=locked,
+                    metadata={
+                        "version": semver,
+                        "changed": changed,
+                        "previous": previous,
+                        "current": {field_name: proposed[field_name] for field_name in changed},
+                    },
+                )
+                return version
+        except IntegrityError as exc:
+            if not is_semver_conflict(exc):
+                raise
+            last_error = exc
+        except VersionConflict as exc:
+            if str(exc) == "Publish an initial rule version before changing its metadata":
+                raise
+            last_error = exc
+        except OperationalError as exc:
+            if not is_lock_conflict(exc):
+                raise
+            last_error = exc
+            conflict_backoff(attempt)
+    raise VersionConflict(VERSION_CONFLICT_MESSAGE) from last_error

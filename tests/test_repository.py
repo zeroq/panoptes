@@ -6,9 +6,11 @@ import pytest
 import yaml
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import OperationalError
 from django.utils.text import slugify
 
 from panoptes.accounts.models import AuditLog
+from panoptes.rules import repository
 from panoptes.rules.models import Platform, Rule, RuleStatus, Severity
 from panoptes.rules.repository import (
     RuleSyncError,
@@ -366,6 +368,125 @@ def test_publish_rule_version_retries_after_conflict(rules_repo, monkeypatch):
     assert version.semver == "0.1.0"
     assert version.commit_sha == _head(rules_repo)
     assert rule.versions.count() == 1
+
+
+def test_update_rule_metadata_retries_after_conflict(rules_repo, monkeypatch):
+    rule = create_rule(name="Retry Metadata", platform=Platform.WIZ_DEFEND)
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    original_create = create_rule_version
+    attempts = []
+
+    def flaky_create(**kwargs):
+        attempts.append(kwargs["version"])
+        if len(attempts) == 1:
+            raise VersionConflict("simulated concurrent publish")
+        return original_create(**kwargs)
+
+    monkeypatch.setattr("panoptes.rules.repository.create_rule_version", flaky_create)
+
+    version = update_rule_metadata(
+        rule=rule,
+        name="Retry Metadata v2",
+        repo_path=rules_repo,
+    )
+
+    assert attempts == ["0.1.1", "0.1.1"]
+    assert version.semver == "0.1.1"
+    assert version.commit_sha == _head(rules_repo)
+    rule.refresh_from_db()
+    assert rule.name == "Retry Metadata v2"
+    assert rule.versions.count() == 2
+    assert AuditLog.objects.filter(action="rule.metadata_update").count() == 1
+
+
+def test_update_rule_metadata_recomputes_semver_after_concurrent_publish(rules_repo, monkeypatch):
+    rule = create_rule(name="Concurrent Metadata", platform=Platform.WIZ_DEFEND)
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    original_create = create_rule_version
+    original_lock = repository.lock_rule
+    lock_calls = []
+    attempts = []
+
+    def flaky_lock(target):
+        lock_calls.append(target.pk)
+        if len(lock_calls) == 2:
+            original_create(
+                rule=rule,
+                body="process.name = 'concurrent'",
+                version="0.2.0",
+            )
+        return original_lock(target)
+
+    def flaky_create(**kwargs):
+        attempts.append(kwargs["version"])
+        if len(attempts) == 1:
+            raise VersionConflict("simulated concurrent publish")
+        return original_create(**kwargs)
+
+    monkeypatch.setattr("panoptes.rules.repository.lock_rule", flaky_lock)
+    monkeypatch.setattr("panoptes.rules.repository.create_rule_version", flaky_create)
+
+    version = update_rule_metadata(
+        rule=rule,
+        name="Concurrent Metadata v2",
+        bump="minor",
+        repo_path=rules_repo,
+    )
+
+    assert attempts == ["0.2.0", "0.3.0"]
+    assert version.semver == "0.3.0"
+    rule.refresh_from_db()
+    assert rule.name == "Concurrent Metadata v2"
+    assert sorted(rule.versions.values_list("major", "minor", "patch")) == [
+        (0, 1, 0),
+        (0, 2, 0),
+        (0, 3, 0),
+    ]
+    audit = AuditLog.objects.get(action="rule.metadata_update")
+    assert audit.metadata["version"] == "0.3.0"
+
+
+def test_update_rule_metadata_gives_up_after_conflicts(rules_repo, monkeypatch):
+    rule = create_rule(name="Conflicted Metadata", platform=Platform.WIZ_DEFEND)
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    attempts = []
+
+    def conflicting_create(**kwargs):
+        attempts.append(kwargs["version"])
+        raise VersionConflict("simulated concurrent publish")
+
+    monkeypatch.setattr("panoptes.rules.repository.create_rule_version", conflicting_create)
+
+    with pytest.raises(VersionConflict, match="published concurrently"):
+        update_rule_metadata(rule=rule, name="Renamed", repo_path=rules_repo)
+
+    assert len(attempts) == 5
+    rule.refresh_from_db()
+    assert rule.name == "Conflicted Metadata"
+    assert rule.versions.count() == 1
+    assert AuditLog.objects.filter(action="rule.metadata_update").count() == 0
+
+
+def test_update_rule_metadata_retries_after_database_lock(rules_repo, monkeypatch):
+    rule = create_rule(name="Locked Metadata", platform=Platform.WIZ_DEFEND)
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    original_create = create_rule_version
+    attempts = []
+    monkeypatch.setattr("panoptes.rules.repository.conflict_backoff", lambda attempt: None)
+
+    def locked_create(**kwargs):
+        attempts.append(kwargs["version"])
+        if len(attempts) == 1:
+            raise OperationalError("database is locked")
+        return original_create(**kwargs)
+
+    monkeypatch.setattr("panoptes.rules.repository.create_rule_version", locked_create)
+
+    version = update_rule_metadata(rule=rule, name="Locked Metadata v2", repo_path=rules_repo)
+
+    assert attempts == ["0.1.1", "0.1.1"]
+    assert version.semver == "0.1.1"
+    assert rule.versions.count() == 2
 
 
 def test_sync_normalizes_and_indexes_tags(rules_repo):
