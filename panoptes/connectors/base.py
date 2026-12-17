@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -11,6 +11,7 @@ from panoptes.rules.metadata import (
     MetadataError,
     annotate_payload,
     parse_marker,
+    strip_marker,
 )
 from panoptes.rules.models import RuleVersion
 
@@ -133,6 +134,50 @@ class BasePlatformConnector(ABC):
     platform: ClassVar[str] = ""
     supports_managed_rules: ClassVar[bool] = False
 
+    # Conservative Panoptes-side caps. Adapters override these with documented
+    # vendor limits; ``None`` disables the corresponding check.
+    max_description_length: ClassVar[int | None] = None
+    max_tag_length: ClassVar[int | None] = None
+    max_tags: ClassVar[int | None] = None
+
+    def _fit_payload_limits(self, payload: AnnotatedPayload) -> AnnotatedPayload:
+        description = payload.description
+        marker = payload.metadata.marker
+        description_limit = self.max_description_length
+        if description_limit is not None and len(description) > description_limit:
+            if len(marker) > description_limit:
+                raise ConnectorMetadataError(
+                    "Panoptes metadata marker exceeds the vendor description limit "
+                    f"({len(marker)} > {description_limit})"
+                )
+            base = strip_marker(description)
+            suffix = f"\n\n{marker}" if base else marker
+            budget = max(description_limit - len(suffix), 0)
+            truncated = base[:budget].rstrip()
+            description = f"{truncated}\n\n{marker}" if truncated else marker
+
+        tags = list(payload.tags)
+        marker_tag = payload.metadata.tag
+        tag_limit = self.max_tag_length
+        if tag_limit is not None:
+            if len(marker_tag) > tag_limit:
+                raise ConnectorMetadataError(
+                    "Panoptes metadata tag exceeds the vendor tag limit "
+                    f"({len(marker_tag)} > {tag_limit})"
+                )
+            too_long = [tag for tag in tags if tag != marker_tag and len(tag) > tag_limit]
+            if too_long:
+                raise ConnectorMetadataError(
+                    "Vendor tag limit exceeded: " + ", ".join(sorted(set(too_long))[:5])
+                )
+
+        tag_count = self.max_tags
+        if tag_count is not None and len(tags) > tag_count:
+            others = [tag for tag in tags if tag != marker_tag][: max(tag_count - 1, 0)]
+            tags = [*others, marker_tag]
+
+        return replace(payload, description=description, tags=tuple(tags))
+
     def annotate_rule_version(
         self,
         rule_version: RuleVersion,
@@ -149,6 +194,8 @@ class BasePlatformConnector(ABC):
             )
         except MetadataError as exc:
             raise ConnectorMetadataError(str(exc)) from exc
+
+        payload = self._fit_payload_limits(payload)
 
         if payload.description.count("[panoptes_id:") != 1:
             raise ConnectorMetadataError(

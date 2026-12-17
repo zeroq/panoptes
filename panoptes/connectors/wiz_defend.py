@@ -120,6 +120,13 @@ query RuleEfficiency($ruleId: ID!, $since: DateTime, $until: DateTime, $after: S
 
 MAX_METRIC_PAGES = 100
 
+# Panoptes-side safety caps for Wiz Defend payloads. Wiz accepts longer values in
+# practice, but keeping descriptions and tags bounded avoids tenant-specific
+# rejections. Confirm against the live contract in #17 before raising these.
+MAX_DESCRIPTION_LENGTH = 1024
+MAX_TAG_LENGTH = 256
+MAX_TAGS = 50
+
 
 @dataclass(frozen=True)
 class WizDefendConfig:
@@ -161,6 +168,9 @@ class WizDefendConfig:
 @register_connector
 class WizDefendConnector(BasePlatformConnector):
     platform = Platform.WIZ_DEFEND
+    max_description_length = MAX_DESCRIPTION_LENGTH
+    max_tag_length = MAX_TAG_LENGTH
+    max_tags = MAX_TAGS
 
     def __init__(
         self,

@@ -451,3 +451,105 @@ def test_deploy_rule_replaces_stale_description_and_tag_markers(router, connecto
     assert "deadbeef" not in rule_input["description"]
     panoptes_tags = [tag for tag in rule_input["tags"] if tag.startswith("panoptes:")]
     assert panoptes_tags == [metadata.tag]
+
+
+def test_long_description_is_truncated_before_push_but_marker_survives(
+    router, connector, rule_version
+):
+    rule = rule_version.rule
+    rule.description = "x" * 5000
+    rule.save(update_fields=["description"])
+    connector.max_description_length = 200
+    mock_auth(router)
+    api = mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    connector.deploy_rule(rule_version)
+
+    description = sent_variables(api)["input"]["description"]
+    marker = build_metadata(rule_version).marker
+    assert len(description) <= 200
+    assert description.count("[panoptes_id:") == 1
+    assert description.endswith(marker)
+    assert description.startswith("x")
+
+
+def test_exact_description_limit_is_not_truncated(router, connector, rule_version):
+    marker = build_metadata(rule_version).marker
+    limit = 200
+    rule = rule_version.rule
+    rule.description = "y" * (limit - len(marker) - 2)
+    rule.save(update_fields=["description"])
+    connector.max_description_length = limit
+    mock_auth(router)
+    api = mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    connector.deploy_rule(rule_version)
+
+    description = sent_variables(api)["input"]["description"]
+    assert description == f"{rule.description}\n\n{marker}"
+    assert len(description) == limit
+
+
+def test_description_limit_smaller_than_marker_is_rejected_before_http(
+    router, connector, rule_version
+):
+    connector.max_description_length = 10
+    auth = mock_auth(router)
+
+    with pytest.raises(ConnectorMetadataError, match="marker exceeds"):
+        connector.deploy_rule(rule_version)
+
+    assert auth.calls == []
+
+
+def test_overlong_tag_is_rejected_before_http(router, connector):
+    rule = create_rule(
+        name="Long tag Wiz rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.MEDIUM,
+        tags=["a" * 64],
+    )
+    version = create_rule_version(rule=rule, body="process.name = 'curl'", commit_sha="abcdef1")
+    connector.max_tag_length = 62
+    auth = mock_auth(router)
+
+    with pytest.raises(ConnectorMetadataError, match="tag limit exceeded"):
+        connector.deploy_rule(version)
+
+    assert auth.calls == []
+
+
+def test_marker_tag_longer_than_limit_is_rejected_before_http(router, connector, rule_version):
+    connector.max_tag_length = 10
+    auth = mock_auth(router)
+
+    with pytest.raises(ConnectorMetadataError, match="metadata tag exceeds"):
+        connector.deploy_rule(rule_version)
+
+    assert auth.calls == []
+
+
+def test_excess_tags_are_trimmed_and_marker_kept(router, connector, rule_version):
+    rule = rule_version.rule
+    rule.tags = ["a", "b", "c", "d"]
+    rule.save(update_fields=["tags"])
+    connector.max_tags = 3
+    mock_auth(router)
+    api = mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    connector.deploy_rule(rule_version)
+
+    tags = sent_variables(api)["input"]["tags"]
+    marker_tag = build_metadata(rule_version).tag
+    assert len(tags) == 3
+    assert tags[-1] == marker_tag
+    assert "a" in tags and "b" in tags

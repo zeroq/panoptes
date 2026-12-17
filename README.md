@@ -75,6 +75,17 @@ Vendor pushes include a Panoptes metadata marker
 (`[panoptes_id:<uuid> | v<version> | commit:<sha>]`) used for drift detection and
 telemetry correlation.
 
+Connector payload safety caps (Panoptes-side, pending live vendor verification):
+
+| Connector | Description | Tags |
+| --- | --- | --- |
+| Wiz Defend | 1024 chars; the marker is preserved and only the base text is truncated | max 256 chars per tag, max 50 tags |
+
+Descriptions that exceed the cap are truncated without cutting the metadata marker.
+Over-long tags and markers that cannot fit are rejected before any vendor HTTP call.
+The caps live on each connector class (`max_description_length`, `max_tag_length`,
+`max_tags`).
+
 ## Documentation
 
 - `AGENTS.md` — architecture, module contracts, and operational rules.
