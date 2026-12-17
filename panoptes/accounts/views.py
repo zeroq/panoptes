@@ -6,6 +6,7 @@ from django.urls import reverse_lazy
 from django.views.generic import CreateView, ListView, UpdateView, View
 
 from panoptes.accounts.audit import record_audit
+from panoptes.accounts.dashboard import build_dashboard_data
 from panoptes.accounts.forms import LoginForm, ProfileForm, UserCreateForm, UserUpdateForm
 from panoptes.accounts.models import AuditLog, Role, User
 from panoptes.accounts.rbac import RoleRequiredMixin
@@ -13,16 +14,8 @@ from panoptes.accounts.rbac import RoleRequiredMixin
 
 @login_required
 def dashboard(request):
-    is_admin = request.user.has_role(Role.ADMIN)
-    context = {
-        "is_admin": is_admin,
-        "user_count": User.objects.count() if is_admin else None,
-        "audit_count": AuditLog.objects.count() if is_admin else None,
-        "recent_audit": (
-            AuditLog.objects.select_related("actor")[:8] if is_admin else AuditLog.objects.none()
-        ),
-    }
-    return render(request, "dashboard.html", context)
+    dashboard_data = build_dashboard_data()
+    return render(request, "dashboard.html", {"dashboard": dashboard_data})
 
 
 class LoginView(auth_views.LoginView):

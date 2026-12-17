@@ -1,84 +1,382 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Dashboard · Panoptes{% endblock %}
 
 {% block content %}
   <div class="space-y-6">
-    <div>
-      <h1 class="text-2xl font-semibold">Welcome back, {{ user.get_full_name|default:user.username }}</h1>
-      <p class="mt-1 text-sm text-slate-400">
-        Detection-as-code control plane for CrowdStrike, Wiz Defend, and Google SecOps.
-      </p>
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="flex items-center gap-2 text-2xl font-semibold">
+          <i class="fa-solid fa-chart-line text-indigo-400" aria-hidden="true"></i>
+          Detection coverage dashboard
+        </h1>
+        <p class="mt-1 text-sm text-slate-400">
+          Rule inventory, publishing activity, and deployment coverage across CrowdStrike, Wiz,
+          Wiz Defend, and Google SecOps.
+        </p>
+      </div>
+      <a
+        href="{% url 'rules:list' %}"
+        class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      >
+        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+        View rules
+      </a>
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <a
+        href="{{ dashboard.kpis.active_url }}"
+        class="rounded-lg border border-slate-700 bg-slate-900 p-4 hover:border-indigo-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      >
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-shield-halved text-indigo-400" aria-hidden="true"></i>
+          Active rules
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.active_rules }}</p>
+        <p class="mt-1 text-xs text-slate-500">
+          {{ dashboard.kpis.published_rules }} published · {{ dashboard.kpis.draft_rules }} draft
+        </p>
+      </a>
+
+      <a
+        href="{{ dashboard.kpis.published_url }}"
+        class="rounded-lg border border-slate-700 bg-slate-900 p-4 hover:border-emerald-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      >
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-circle-check text-emerald-300" aria-hidden="true"></i>
+          Published rules
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.published_rules }}</p>
+        <p class="mt-1 text-xs text-slate-500">Immutable versions ready to deploy</p>
+      </a>
+
+      <a
+        href="{{ dashboard.kpis.draft_url }}"
+        class="rounded-lg border border-slate-700 bg-slate-900 p-4 hover:border-indigo-500/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      >
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-pen-ruler text-indigo-300" aria-hidden="true"></i>
+          Draft rules
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.draft_rules }}</p>
+        <p class="mt-1 text-xs text-slate-500">Not yet published to the catalog</p>
+      </a>
+
+      <a
+        href="{{ dashboard.kpis.archived_url }}"
+        class="rounded-lg border border-slate-700 bg-slate-900 p-4 hover:border-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+      >
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-box-archive text-slate-400" aria-hidden="true"></i>
+          Archived rules
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.archived_rules }}</p>
+        <p class="mt-1 text-xs text-slate-500">Read-only until restored</p>
+      </a>
+
       <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
         <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
-          <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
-          Your role
+          <i class="fa-solid fa-layer-group text-cyan-300" aria-hidden="true"></i>
+          Platform coverage
         </h2>
-        <p class="mt-2 text-lg font-semibold">{{ user.get_role_display }}</p>
-        <p class="mt-1 text-xs text-slate-500">Access is enforced server-side on every view.</p>
+        <p class="mt-2 text-2xl font-semibold">
+          {{ dashboard.kpis.platforms_with_published }} of {{ dashboard.kpis.platforms_total }}
+        </p>
+        <p class="mt-1 text-xs text-slate-500">platforms have published rules</p>
       </section>
 
-      {% if is_admin %}
-        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
-          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
-            <i class="fa-solid fa-users" aria-hidden="true"></i>
-            Users
-          </h2>
-          <p class="mt-2 text-3xl font-semibold">{{ user_count }}</p>
-          <a href="{% url 'accounts:user_list' %}" class="mt-1 inline-block text-xs text-indigo-400 hover:text-indigo-300">
-            Manage users
-          </a>
-        </section>
+      <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-rocket text-emerald-300" aria-hidden="true"></i>
+          Deployment coverage
+        </h2>
+        <p class="mt-2 text-2xl font-semibold">
+          {{ dashboard.kpis.deployed_rules }} of {{ dashboard.kpis.active_rules }}
+        </p>
+        <p class="mt-1 text-xs text-slate-500">
+          active rules deployed · {{ dashboard.kpis.not_deployed_rules }} not deployed
+        </p>
+      </section>
 
-        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
-          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
-            <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
-            Audit entries
-          </h2>
-          <p class="mt-2 text-3xl font-semibold">{{ audit_count }}</p>
-          <a href="{% url 'accounts:audit_list' %}" class="mt-1 inline-block text-xs text-indigo-400 hover:text-indigo-300">
-            View audit log
-          </a>
-        </section>
-      {% endif %}
+      <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-triangle-exclamation text-amber-300" aria-hidden="true"></i>
+          Drift detected
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.drift_count }}</p>
+        <p class="mt-1 text-xs text-slate-500">Active deployment states with drift</p>
+      </section>
+
+      <section class="rounded-lg border border-slate-700 bg-slate-900 p-4">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-400">
+          <i class="fa-solid fa-code-branch text-indigo-300" aria-hidden="true"></i>
+          Version activity
+        </h2>
+        <p class="mt-2 text-3xl font-semibold">{{ dashboard.kpis.versions_last_30_days }}</p>
+        <p class="mt-1 text-xs text-slate-500">versions published in the last 30 days</p>
+      </section>
     </div>
 
-    {% if is_admin %}
-      <section class="rounded-lg border border-slate-700 bg-slate-900">
-        <div class="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-          <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
-            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
-            Recent activity
+    {% if dashboard.empty %}
+      <section class="rounded-lg border border-slate-700 bg-slate-900 p-8 text-center">
+        <i class="fa-solid fa-shield-halved text-3xl text-slate-600" aria-hidden="true"></i>
+        <h2 class="mt-3 text-lg font-semibold">No detection rules yet</h2>
+        <p class="mt-1 text-sm text-slate-400">
+          Sync the Git-backed rules repository or add a rule to start tracking coverage across
+          platforms.
+        </p>
+        <a
+          href="{% url 'rules:list' %}"
+          class="mt-4 inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        >
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+          Open rule catalog
+        </a>
+      </section>
+    {% else %}
+      {{ dashboard|json_script:"dashboard-data" }}
+      <div class="grid gap-6 lg:grid-cols-2">
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4" aria-labelledby="platform-chart-heading">
+          <h2 id="platform-chart-heading" class="flex items-center gap-2 text-base font-semibold">
+            <i class="fa-solid fa-chart-column text-indigo-400" aria-hidden="true"></i>
+            Rules by platform and status
           </h2>
+          <p class="mt-1 text-xs text-slate-400">
+            Stacked counts of published, draft, and archived rules per platform.
+          </p>
+          <div
+            id="chart-platform-status"
+            class="mt-4 h-72 w-full"
+            role="img"
+            aria-label="Stacked bar chart of rules by platform and status. Exact values are in the data table below."
+          ></div>
+          <details class="mt-4 text-sm">
+            <summary class="cursor-pointer text-indigo-400 hover:text-indigo-300">
+              View data table
+            </summary>
+            <div class="mt-3 overflow-x-auto">
+              <table class="min-w-full text-left text-sm">
+                <caption class="sr-only">Rules by platform and status</caption>
+                <thead class="text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th class="px-2 py-1">Platform</th>
+                    <th class="px-2 py-1">Published</th>
+                    <th class="px-2 py-1">Draft</th>
+                    <th class="px-2 py-1">Archived</th>
+                    <th class="px-2 py-1">Total</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800">
+                  {% for row in dashboard.platforms %}
+                    <tr>
+                      <td class="px-2 py-2">
+                        <a href="{{ row.url }}" class="text-indigo-400 hover:text-indigo-300">{{ row.platform_name }}</a>
+                      </td>
+                      <td class="px-2 py-2">{{ row.published }}</td>
+                      <td class="px-2 py-2">{{ row.draft }}</td>
+                      <td class="px-2 py-2">{{ row.archived }}</td>
+                      <td class="px-2 py-2">{{ row.total }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4" aria-labelledby="severity-chart-heading">
+          <h2 id="severity-chart-heading" class="flex items-center gap-2 text-base font-semibold">
+            <i class="fa-solid fa-fire text-orange-300" aria-hidden="true"></i>
+            Severity distribution per platform
+          </h2>
+          <p class="mt-1 text-xs text-slate-400">
+            Stacked rule counts by severity for each platform to expose coverage gaps.
+          </p>
+          <div
+            id="chart-severity"
+            class="mt-4 h-72 w-full"
+            role="img"
+            aria-label="Stacked bar chart of rule severity distribution per platform. Exact values are in the data table below."
+          ></div>
+          <details class="mt-4 text-sm">
+            <summary class="cursor-pointer text-indigo-400 hover:text-indigo-300">
+              View data table
+            </summary>
+            <div class="mt-3 max-h-64 overflow-auto">
+              <table class="min-w-full text-left text-sm">
+                <caption class="sr-only">Severity distribution per platform</caption>
+                <thead class="text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th class="px-2 py-1">Platform</th>
+                    <th class="px-2 py-1">Severity</th>
+                    <th class="px-2 py-1">Rules</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800">
+                  {% for row in dashboard.severity_rows %}
+                    {% if row.count %}
+                      <tr>
+                        <td class="px-2 py-2">
+                          <a href="{{ row.url }}" class="text-indigo-400 hover:text-indigo-300">{{ row.platform_name }}</a>
+                        </td>
+                        <td class="px-2 py-2">{{ row.severity_name }}</td>
+                        <td class="px-2 py-2">{{ row.count }}</td>
+                      </tr>
+                    {% endif %}
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4" aria-labelledby="tags-chart-heading">
+          <h2 id="tags-chart-heading" class="flex items-center gap-2 text-base font-semibold">
+            <i class="fa-solid fa-tags text-cyan-300" aria-hidden="true"></i>
+            Top tags
+          </h2>
+          <p class="mt-1 text-xs text-slate-400">
+            The ten most common normalized tags across active rules.
+          </p>
+          <div
+            id="chart-top-tags"
+            class="mt-4 h-72 w-full"
+            role="img"
+            aria-label="Horizontal bar chart of the top ten rule tags. Exact values are in the data table below."
+          ></div>
+          <details class="mt-4 text-sm">
+            <summary class="cursor-pointer text-indigo-400 hover:text-indigo-300">
+              View data table
+            </summary>
+            <div class="mt-3 overflow-x-auto">
+              <table class="min-w-full text-left text-sm">
+                <caption class="sr-only">Top tags by active rule count</caption>
+                <thead class="text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th class="px-2 py-1">Tag</th>
+                    <th class="px-2 py-1">Active rules</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800">
+                  {% for tag in dashboard.top_tags %}
+                    <tr>
+                      <td class="px-2 py-2">
+                        <a href="{{ tag.url }}" class="text-indigo-400 hover:text-indigo-300">{{ tag.name }}</a>
+                      </td>
+                      <td class="px-2 py-2">{{ tag.count }}</td>
+                    </tr>
+                  {% empty %}
+                    <tr>
+                      <td colspan="2" class="px-2 py-4 text-center text-slate-500">No tags in use yet.</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <section class="rounded-lg border border-slate-700 bg-slate-900 p-4" aria-labelledby="publishing-chart-heading">
+          <h2 id="publishing-chart-heading" class="flex items-center gap-2 text-base font-semibold">
+            <i class="fa-solid fa-code-commit text-indigo-300" aria-hidden="true"></i>
+            Publishing activity
+          </h2>
+          <p class="mt-1 text-xs text-slate-400">
+            New rule versions per week over the last 12 weeks, stacked by platform.
+          </p>
+          <div
+            id="chart-publishing"
+            class="mt-4 h-72 w-full"
+            role="img"
+            aria-label="Stacked bar chart of weekly rule version publishing activity over the last 12 weeks. Exact values are in the data table below."
+          ></div>
+          <details class="mt-4 text-sm">
+            <summary class="cursor-pointer text-indigo-400 hover:text-indigo-300">
+              View data table
+            </summary>
+            <div class="mt-3 overflow-x-auto">
+              <table class="min-w-full text-left text-sm">
+                <caption class="sr-only">Weekly publishing activity by platform</caption>
+                <thead class="text-xs uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th class="px-2 py-1">Platform</th>
+                    {% for week in dashboard.publishing.weeks %}
+                      <th class="whitespace-nowrap px-2 py-1">{{ week.label }}</th>
+                    {% endfor %}
+                    <th class="px-2 py-1">Total</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-800">
+                  {% for row in dashboard.publishing_table %}
+                    <tr>
+                      <td class="whitespace-nowrap px-2 py-2">
+                        <a href="{{ row.url }}" class="text-indigo-400 hover:text-indigo-300">{{ row.platform_name }}</a>
+                      </td>
+                      {% for cell in row.cells %}
+                        <td class="px-2 py-2">{{ cell.count }}</td>
+                      {% endfor %}
+                      <td class="px-2 py-2 font-semibold">{{ row.total }}</td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+      </div>
+
+      <section class="rounded-lg border border-slate-700 bg-slate-900" aria-labelledby="deployment-coverage-heading">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <h2 id="deployment-coverage-heading" class="flex items-center gap-2 text-base font-semibold">
+            <i class="fa-solid fa-rocket text-emerald-300" aria-hidden="true"></i>
+            Deployment coverage by target
+          </h2>
+          <p class="text-xs text-slate-500">
+            {{ dashboard.kpis.deployed_rules }} of {{ dashboard.kpis.active_rules }} active rules deployed
+          </p>
         </div>
         <div class="overflow-x-auto">
-          <table class="min-w-full text-sm">
-            <thead class="text-left text-xs uppercase tracking-wide text-slate-500">
+          <table class="min-w-full text-left text-sm">
+            <caption class="sr-only">Deployment coverage per active target</caption>
+            <thead class="text-xs uppercase tracking-wide text-slate-500">
               <tr>
-                <th class="px-4 py-2">When</th>
-                <th class="px-4 py-2">Actor</th>
-                <th class="px-4 py-2">Action</th>
                 <th class="px-4 py-2">Target</th>
+                <th class="px-4 py-2">Platform</th>
+                <th class="px-4 py-2">Environment</th>
+                <th class="px-4 py-2">Deployed rules</th>
+                <th class="px-4 py-2">Drift</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-800">
-              {% for entry in recent_audit %}
+              {% for target in dashboard.targets %}
                 <tr>
-                  <td class="whitespace-nowrap px-4 py-2 font-mono text-xs text-slate-400">
-                    {{ entry.created_at|date:"Y-m-d H:i" }}
+                  <td class="px-4 py-2 text-slate-200">{{ target.name }}</td>
+                  <td class="px-4 py-2">
+                    <a href="{{ target.url }}" class="text-indigo-400 hover:text-indigo-300">{{ target.platform_name }}</a>
                   </td>
-                  <td class="px-4 py-2 text-slate-300">{{ entry.actor|default:"system" }}</td>
-                  <td class="px-4 py-2 font-mono text-xs text-slate-300">{{ entry.action }}</td>
-                  <td class="px-4 py-2 font-mono text-xs text-slate-500">
-                    {{ entry.target_type }}{% if entry.target_id %}:{{ entry.target_id }}{% endif %}
+                  <td class="px-4 py-2 text-slate-400">{{ target.environment_name }}</td>
+                  <td class="px-4 py-2">{{ target.deployed }}</td>
+                  <td class="px-4 py-2">
+                    {% if target.drifted %}
+                      <span class="inline-flex items-center gap-1 rounded border border-amber-600 bg-amber-950/80 px-2 py-0.5 text-xs text-amber-300">
+                        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                        {{ target.drifted }} drifted
+                      </span>
+                    {% else %}
+                      <span class="inline-flex items-center gap-1 text-xs text-slate-400">
+                        <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                        0 drifted
+                      </span>
+                    {% endif %}
                   </td>
                 </tr>
               {% empty %}
                 <tr>
-                  <td colspan="4" class="px-4 py-6 text-center text-slate-500">No activity yet.</td>
+                  <td colspan="5" class="px-4 py-6 text-center text-slate-500">
+                    No active deployment targets configured yet.
+                  </td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -87,4 +385,11 @@
       </section>
     {% endif %}
   </div>
+{% endblock %}
+
+{% block scripts %}
+  {% if not dashboard.empty %}
+    <script src="{% static 'js/vendor/echarts.min.js' %}" defer></script>
+    <script src="{% static 'js/dashboard.js' %}" defer></script>
+  {% endif %}
 {% endblock %}
