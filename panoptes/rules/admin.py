@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from panoptes.rules.models import Rule, RuleException, RuleStatus, RuleVersion, Tag
-from panoptes.rules.services import archive_rule, restore_rule
+from panoptes.rules.services import archive_rule, restore_rule, set_rule_status
 
 
 @admin.register(Tag)
@@ -22,9 +22,39 @@ class RuleAdmin(admin.ModelAdmin):
     search_fields = ("name", "description")
     # Versioned metadata is immutable in place: edits must go through
     # panoptes.rules.repository.update_rule_metadata (new RuleVersion + Git commit).
-    readonly_fields = ("id", "name", "description", "severity", "tags", "created_at", "updated_at")
+    readonly_fields = (
+        "id",
+        "name",
+        "description",
+        "severity",
+        "tags",
+        "status",
+        "created_at",
+        "updated_at",
+    )
     date_hierarchy = "created_at"
-    actions = ("archive_selected", "restore_selected")
+    actions = (
+        "publish_selected",
+        "return_to_draft_selected",
+        "archive_selected",
+        "restore_selected",
+    )
+
+    @admin.action(description="Publish selected rules")
+    def publish_selected(self, request, queryset):
+        count = 0
+        for rule in queryset.exclude(status__in=(RuleStatus.ARCHIVED, RuleStatus.PUBLISHED)):
+            set_rule_status(rule=rule, status=RuleStatus.PUBLISHED, actor=request.user)
+            count += 1
+        self.message_user(request, f"Published {count} rule(s).")
+
+    @admin.action(description="Return selected rules to draft")
+    def return_to_draft_selected(self, request, queryset):
+        count = 0
+        for rule in queryset.exclude(status__in=(RuleStatus.ARCHIVED, RuleStatus.DRAFT)):
+            set_rule_status(rule=rule, status=RuleStatus.DRAFT, actor=request.user)
+            count += 1
+        self.message_user(request, f"Returned {count} rule(s) to draft.")
 
     @admin.action(description="Archive selected rules")
     def archive_selected(self, request, queryset):
