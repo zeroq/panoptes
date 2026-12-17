@@ -89,5 +89,6 @@ The caps live on each connector class (`max_description_length`, `max_tag_length
 ## Documentation
 
 - `AGENTS.md` — architecture, module contracts, and operational rules.
+- `docs/wiz-defend-contract.md` — Wiz Defend GraphQL contract, permissions, limits, and live verification.
 - `STYLEGUIDE.md` — UI/UX conventions (dark theme, keyboard shortcuts, dialogs).
 - `.env.example` — canonical configuration variables.

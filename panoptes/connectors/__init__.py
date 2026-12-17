@@ -16,6 +16,7 @@ from panoptes.connectors.base import (
     get_connector,
     register_connector,
 )
+from panoptes.connectors.wiz_contract import ContractReport, verify_wiz_defend_schema
 from panoptes.connectors.wiz_defend import WizDefendConfig, WizDefendConnector
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "ConnectorRateLimitError",
     "ConnectorResponseError",
     "ConnectorTransientError",
+    "ContractReport",
     "DeploymentResult",
     "RemoteRuleState",
     "RuleMetricPoint",
@@ -37,4 +39,5 @@ __all__ = [
     "available_connectors",
     "get_connector",
     "register_connector",
+    "verify_wiz_defend_schema",
 ]

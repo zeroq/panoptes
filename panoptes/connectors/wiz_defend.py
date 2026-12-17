@@ -24,6 +24,11 @@ from panoptes.connectors.base import (
     ValidationResult,
     register_connector,
 )
+from panoptes.connectors.wiz_contract import (
+    INTROSPECTION_QUERY,
+    ContractReport,
+    verify_wiz_defend_schema,
+)
 from panoptes.rules.metadata import parse_marker
 from panoptes.rules.models import Platform, RuleVersion
 
@@ -351,6 +356,19 @@ class WizDefendConnector(BasePlatformConnector):
             message = str(error.get("message") or "Unknown GraphQL error")
             messages.append(f"{code}: {message}" if code else message)
         return f"Wiz GraphQL {operation} failed: {'; '.join(messages)}"
+
+    def fetch_schema(self) -> Mapping[str, Any]:
+        data = self._graphql(
+            INTROSPECTION_QUERY,
+            {},
+            operation="VerifyWizDefendContract",
+        )
+        schema = data.get("__schema")
+        return schema if isinstance(schema, Mapping) else {}
+
+    def verify_contract(self) -> ContractReport:
+        """Check the live GraphQL schema against the adapter's expected contract."""
+        return verify_wiz_defend_schema(self.fetch_schema())
 
     def _rule_input(
         self,
