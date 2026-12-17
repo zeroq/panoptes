@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -91,5 +92,56 @@ def compare_remote_state(
                 actual=remote_state.enabled,
             )
         )
+
+    return DriftReport(detected=bool(differences), differences=tuple(differences))
+
+
+def compare_managed_override(
+    remote_state: RemoteRuleState,
+    *,
+    enabled: bool | None = None,
+    generate_issue: bool | None = None,
+    scope_exclusions: Sequence[str] | None = None,
+) -> DriftReport:
+    """Compare only the managed-override fields that were explicitly requested.
+
+    Managed rules have no Panoptes-authored query/metadata, so drift is limited to
+    enabled state, issue generation, and scope exclusions.
+    """
+    differences: list[DriftDifference] = []
+    if not remote_state.is_managed:
+        differences.append(
+            DriftDifference(
+                field="kind",
+                expected="managed",
+                actual=remote_state.kind or "custom",
+            )
+        )
+
+    if enabled is not None and remote_state.enabled != enabled:
+        differences.append(
+            DriftDifference(field="enabled", expected=enabled, actual=remote_state.enabled)
+        )
+
+    if generate_issue is not None and remote_state.generate_issue != generate_issue:
+        differences.append(
+            DriftDifference(
+                field="generate_issue",
+                expected=generate_issue,
+                actual=remote_state.generate_issue,
+            )
+        )
+
+    if scope_exclusions is not None:
+        expected = tuple(sorted(set(scope_exclusions)))
+        actual = tuple(sorted(set(remote_state.scope_exclusions)))
+        if expected != actual:
+            differences.append(
+                DriftDifference(
+                    field="scope_exclusions",
+                    expected=", ".join(expected),
+                    actual=", ".join(actual),
+                )
+            )
 
     return DriftReport(detected=bool(differences), differences=tuple(differences))

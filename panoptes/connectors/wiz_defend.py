@@ -93,6 +93,8 @@ query CloudEventRule($id: ID!) {
     tags
     sourceType
     type
+    generateIssue
+    scopeExclusions
   }
 }
 """
@@ -124,6 +126,10 @@ query RuleEfficiency($ruleId: ID!, $since: DateTime, $until: DateTime, $after: S
 """
 
 MAX_METRIC_PAGES = 100
+
+# Assumed Wiz classification: built-in/managed content is sourced from Wiz,
+# custom content is authored by the tenant. Confirm with #17.
+MANAGED_SOURCE_TYPES = {"WIZ", "WIZ_DEFEND", "WIZ_SENSOR", "MANAGED"}
 
 # Panoptes-side safety caps for Wiz Defend payloads. Wiz accepts longer values in
 # practice, but keeping descriptions and tags bounded avoids tenant-specific
@@ -170,9 +176,32 @@ class WizDefendConfig:
         )
 
 
+def _rule_kind(node: Mapping[str, Any]) -> str:
+    if node.get("isManaged") is True:
+        return "managed"
+    source = str(node.get("sourceType") or "").strip().upper()
+    return "managed" if source in MANAGED_SOURCE_TYPES else "custom"
+
+
+def _normalize_scope_exclusions(values: Any) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise ConnectorResponseError("Wiz scope exclusions must be a list")
+    normalized: list[str] = []
+    for value in values:
+        if isinstance(value, Mapping):
+            value = value.get("id") or value.get("name") or value.get("value")
+        text = str(value or "").strip()
+        if text and text not in normalized:
+            normalized.append(text)
+    return tuple(normalized)
+
+
 @register_connector
 class WizDefendConnector(BasePlatformConnector):
     platform = Platform.WIZ_DEFEND
+    supports_managed_rules = True
     max_description_length = MAX_DESCRIPTION_LENGTH
     max_tag_length = MAX_TAG_LENGTH
     max_tags = MAX_TAGS
@@ -512,6 +541,42 @@ class WizDefendConnector(BasePlatformConnector):
             raw=node,
         )
 
+    def update_managed_override(
+        self,
+        remote_id: str,
+        *,
+        enabled: bool | None = None,
+        generate_issue: bool | None = None,
+        scope_exclusions: Sequence[str] | None = None,
+    ) -> DeploymentResult:
+        if enabled is None and generate_issue is None and scope_exclusions is None:
+            raise ValueError("At least one managed override field must be provided")
+        self.fetch_managed_rule(remote_id)
+
+        rule_input: dict[str, Any] = {"id": remote_id}
+        if enabled is not None:
+            rule_input["enabled"] = enabled
+        if generate_issue is not None:
+            rule_input["generateIssue"] = generate_issue
+        if scope_exclusions is not None:
+            rule_input["scopeExclusions"] = list(_normalize_scope_exclusions(scope_exclusions))
+
+        data = self._graphql(
+            UPDATE_RULE_MUTATION,
+            {"input": rule_input},
+            operation="updateCloudEventRule",
+        )
+        result = self._node(data, "updateCloudEventRule")
+        node = self._node(result, "cloudEventRule")
+        return DeploymentResult(
+            success=True,
+            platform=str(self.platform),
+            remote_id=str(node.get("id") or remote_id),
+            status="updated",
+            message="Wiz Defend managed rule override updated",
+            raw={"rule": node, "override": rule_input},
+        )
+
     def fetch_deployed_state(self, remote_id: str) -> RemoteRuleState:
         data = self._graphql(
             FETCH_RULE_QUERY,
@@ -528,6 +593,7 @@ class WizDefendConnector(BasePlatformConnector):
                 "version": marker.version,
                 "commit_sha": marker.commit_sha,
             }
+        generate_issue = node.get("generateIssue")
         return RemoteRuleState(
             remote_id=str(node.get("id") or remote_id),
             platform=str(self.platform),
@@ -539,6 +605,9 @@ class WizDefendConnector(BasePlatformConnector):
             tags=tuple(str(tag) for tag in (node.get("tags") or ())),
             metadata=metadata,
             raw=node,
+            kind=_rule_kind(node),
+            generate_issue=(bool(generate_issue) if generate_issue is not None else None),
+            scope_exclusions=_normalize_scope_exclusions(node.get("scopeExclusions")),
         )
 
     def _metric_nodes(

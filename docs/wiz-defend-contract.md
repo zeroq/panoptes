@@ -33,7 +33,7 @@ This document captures the Wiz Defend GraphQL contract assumed by
 | `verifyCloudEventRule` | mutation | `input: CloudEventRuleInput!` | `valid`, `errors { message path }` |
 | `createCloudEventRule` | mutation | `input: CreateCloudEventRuleInput!` | `cloudEventRule { ... }` |
 | `updateCloudEventRule` | mutation | `input: UpdateCloudEventRuleInput!` | `cloudEventRule { ... }` |
-| `cloudEventRule` | query | `id: ID!` | `id name description enabled query tags sourceType type` |
+| `cloudEventRule` | query | `id: ID!` | `id name description enabled query tags sourceType type generateIssue scopeExclusions` |
 | `detections` | query | `first`, `after`, `filterBy { ruleId startedAt { after before } }` | `nodes { id startedAt issue { id status } }`, `pageInfo { hasNextPage endCursor }` |
 
 `RuleVersion` bodies are sent as `query`. Rule names, descriptions, severities,
@@ -47,7 +47,7 @@ tags, and enabled state are mapped from the Panoptes rule/version.
 - `CloudEventRuleInput`: `name`, `description`, `severity`, `query`, `tags`,
   `enabled`, `generateIssue`
 - `CreateCloudEventRuleInput`: same fields as `CloudEventRuleInput`
-- `UpdateCloudEventRuleInput`: `id` plus the fields above
+- `UpdateCloudEventRuleInput`: `id`, `scopeExclusions`, plus the fields above
 
 ### Severity mapping
 
@@ -76,6 +76,30 @@ Every outbound description/tag contains the Panoptes marker built by
 
 These are conservative Panoptes-side caps pending tenant-specific confirmation.
 The contract verifier checks schema names/fields, not length limits.
+
+## Managed rule overrides
+
+Built-in Wiz rules can be governed without a Panoptes-authored query:
+
+- `RemoteRuleState.kind` is `managed` or `custom` (assumed classification:
+  `sourceType` in `WIZ`, `WIZ_DEFEND`, `WIZ_SENSOR`, `MANAGED`, or explicit
+  `isManaged: true`; confirm during live verification).
+- `RemoteRuleState.generate_issue` and `scope_exclusions` expose the current
+  override values. Scope exclusions are normalized to a deduplicated tuple of
+  ids/names.
+- `fetch_managed_rule(remote_id)` fetches a rule and rejects custom rules with
+  `ConnectorResponseError`.
+- `update_managed_override(remote_id, enabled=..., generate_issue=...,
+  scope_exclusions=...)` sends only the provided fields through
+  `updateCloudEventRule` and returns a `DeploymentResult`. Custom rules are
+  rejected before the update mutation; at least one field is required.
+- `compare_managed_override(remote_state, ...)` in
+  `panoptes/deployments/drift.py` compares only the requested override fields
+  (plus the managed/custom kind) instead of query/description/tag drift.
+
+> Managed classification and the `scopeExclusions` field are assumptions until
+> verified against a live tenant (#17 / #18). The contract verifier now checks
+> both fields on the update input and rule output.
 
 ## Telemetry semantics
 

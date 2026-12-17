@@ -41,7 +41,7 @@ def valid_schema():
     ):
         names = ["name", "description", "severity", "query", "tags", "enabled", "generateIssue"]
         if type_name == "UpdateCloudEventRuleInput":
-            names = ["id", *names]
+            names = ["id", "scopeExclusions", *names]
         input_fields = []
         for name in names:
             if name == "severity":
@@ -75,6 +75,8 @@ def valid_schema():
                 "tags",
                 "sourceType",
                 "type",
+                "generateIssue",
+                "scopeExclusions",
             ),
         },
         {

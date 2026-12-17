@@ -47,6 +47,10 @@ class ConnectorResponseError(ConnectorError):
     pass
 
 
+class ConnectorUnsupportedError(ConnectorError):
+    """The connector does not implement the requested capability."""
+
+
 class ConnectorTransientError(ConnectorError):
     def __init__(self, message: str, **kwargs):
         kwargs.setdefault("retryable", True)
@@ -117,6 +121,13 @@ class RemoteRuleState:
     tags: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
     raw: Mapping[str, Any] = field(default_factory=dict)
+    kind: str = ""
+    generate_issue: bool | None = None
+    scope_exclusions: tuple[str, ...] = ()
+
+    @property
+    def is_managed(self) -> bool:
+        return self.kind == "managed"
 
 
 @dataclass(frozen=True)
@@ -235,6 +246,39 @@ class BasePlatformConnector(ABC):
     @abstractmethod
     def fetch_deployed_state(self, remote_id: str) -> RemoteRuleState:
         """Fetch the remote rule for drift comparison. Call from Celery."""
+
+    def fetch_managed_rule(self, remote_id: str) -> RemoteRuleState:
+        """Fetch a managed rule and reject custom rules.
+
+        Adapters that support managed overrides set ``supports_managed_rules``
+        and report ``RemoteRuleState.kind`` as ``managed`` or ``custom``.
+        """
+        if not self.supports_managed_rules:
+            raise ConnectorUnsupportedError(
+                f"{self.platform} connector does not support managed rule overrides"
+            )
+        state = self.fetch_deployed_state(remote_id)
+        if not state.is_managed:
+            raise ConnectorResponseError(
+                f"Remote rule {remote_id} is not a managed rule (kind={state.kind or 'unknown'})"
+            )
+        return state
+
+    def update_managed_override(
+        self,
+        remote_id: str,
+        *,
+        enabled: bool | None = None,
+        generate_issue: bool | None = None,
+        scope_exclusions: Sequence[str] | None = None,
+    ) -> DeploymentResult:
+        """Update an override on a built-in managed rule. Call from Celery.
+
+        Only the provided fields change. Adapters must reject custom rules.
+        """
+        raise ConnectorUnsupportedError(
+            f"{self.platform} connector does not support managed rule overrides"
+        )
 
     @abstractmethod
     def fetch_efficiency_metrics(

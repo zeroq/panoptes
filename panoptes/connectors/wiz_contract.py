@@ -56,7 +56,7 @@ RULE_INPUT_FIELDS = (
 REQUIRED_INPUT_TYPES = {
     "CloudEventRuleInput": RULE_INPUT_FIELDS,
     "CreateCloudEventRuleInput": RULE_INPUT_FIELDS,
-    "UpdateCloudEventRuleInput": ("id", *RULE_INPUT_FIELDS),
+    "UpdateCloudEventRuleInput": ("id", "scopeExclusions", *RULE_INPUT_FIELDS),
 }
 RULE_OUTPUT_FIELDS = (
     "id",
@@ -67,6 +67,8 @@ RULE_OUTPUT_FIELDS = (
     "tags",
     "sourceType",
     "type",
+    "generateIssue",
+    "scopeExclusions",
 )
 SEVERITY_VALUES = frozenset({"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"})
 
