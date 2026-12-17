@@ -395,3 +395,59 @@ def test_fetch_efficiency_metrics_paginates(router, connector):
 
     assert len(points) == 1
     assert points[0].triggers == 2
+
+
+def test_deploy_rule_rejects_placeholder_commit_before_http(router, connector):
+    rule = create_rule(
+        name="Placeholder commit Wiz rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.MEDIUM,
+    )
+    version = create_rule_version(rule=rule, body="process.name = 'wget'", commit_sha="0" * 40)
+    auth = mock_auth(router)
+
+    with pytest.raises(ConnectorMetadataError, match="Placeholder|placeholder|Invalid commit"):
+        connector.deploy_rule(version)
+
+    assert auth.calls == []
+
+
+def test_validate_rule_rejects_placeholder_commit_before_http(router, connector):
+    rule = create_rule(
+        name="Placeholder commit Wiz rule validate",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.MEDIUM,
+    )
+    version = create_rule_version(rule=rule, body="process.name = 'wget'", commit_sha="0" * 40)
+    auth = mock_auth(router)
+
+    with pytest.raises(ConnectorMetadataError):
+        connector.validate_rule(version)
+
+    assert auth.calls == []
+
+
+def test_deploy_rule_replaces_stale_description_and_tag_markers(router, connector):
+    rule = create_rule(
+        name="Stale metadata Wiz rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+        description="Detect old marker\n\n[panoptes_id:old | v0.1.0 | commit:deadbeef]",
+        tags=["runtime", "panoptes:stale-tag"],
+    )
+    version = create_rule_version(rule=rule, body="process.name = 'curl'", commit_sha=SHA)
+    mock_auth(router)
+    api = mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    connector.deploy_rule(version)
+
+    rule_input = sent_variables(api)["input"]
+    metadata = build_metadata(version)
+    assert rule_input["description"].count("[panoptes_id:") == 1
+    assert metadata.marker in rule_input["description"]
+    assert "deadbeef" not in rule_input["description"]
+    panoptes_tags = [tag for tag in rule_input["tags"] if tag.startswith("panoptes:")]
+    assert panoptes_tags == [metadata.tag]

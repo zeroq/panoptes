@@ -6,7 +6,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar
 
-from panoptes.rules.metadata import AnnotatedPayload, MetadataError, annotate_payload
+from panoptes.rules.metadata import (
+    AnnotatedPayload,
+    MetadataError,
+    annotate_payload,
+    parse_marker,
+)
 from panoptes.rules.models import RuleVersion
 
 
@@ -148,6 +153,11 @@ class BasePlatformConnector(ABC):
         if payload.description.count("[panoptes_id:") != 1:
             raise ConnectorMetadataError(
                 "Vendor payload description must contain exactly one Panoptes marker"
+            )
+        parsed = parse_marker(payload.description)
+        if parsed != payload.metadata:
+            raise ConnectorMetadataError(
+                "Vendor payload description contains an invalid Panoptes marker"
             )
         return payload
 

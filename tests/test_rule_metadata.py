@@ -57,6 +57,14 @@ def test_invalid_commit_is_rejected(commit):
         )
 
 
+@pytest.mark.parametrize("commit", ["0" * 7, "0" * 40, "0" * 64])
+def test_placeholder_commit_is_rejected(commit):
+    with pytest.raises(MetadataError, match="placeholder"):
+        make_metadata(
+            rule_id="00000000-0000-0000-0000-000000000000", version="0.1.0", commit_sha=commit
+        )
+
+
 def test_invalid_version_is_rejected():
     with pytest.raises(MetadataError):
         make_metadata(
@@ -113,6 +121,15 @@ def test_inject_description_replaces_previous_marker(version):
     assert result.count("[panoptes_id:") == 1
     assert second.marker in result
     assert first.marker not in result
+
+
+def test_inject_description_replaces_stale_malformed_marker(version):
+    metadata = build_metadata(version)
+
+    result = inject_description("Detect X\n[panoptes_id:broken-marker | v1.0.0]", metadata)
+
+    assert result.count("[panoptes_id:") == 1
+    assert result == f"Detect X\n\n{metadata.marker}"
 
 
 def test_inject_description_handles_empty_description(version):

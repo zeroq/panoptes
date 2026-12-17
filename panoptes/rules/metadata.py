@@ -12,6 +12,7 @@ MARKER_RE = re.compile(
     r"\[panoptes_id:(?P<rule_id>[0-9a-fA-F-]{36})\s*\|\s*v(?P<version>\d+\.\d+\.\d+)"
     r"\s*\|\s*commit:(?P<commit>[0-9a-fA-F]{7,64})\]"
 )
+MARKER_LIKE_RE = re.compile(r"\[panoptes_id:[^\]]*\]")
 TAG_RE = re.compile(r"^panoptes:(?P<rule_id>[^:]+):v(?P<version>[^:]+):(?P<commit>[^:]+)$")
 TAG_PREFIX = "panoptes:"
 
@@ -58,6 +59,8 @@ def make_metadata(*, rule_id, version: str, commit_sha: str) -> PanoptesMetadata
     commit = str(commit_sha or "").strip()
     if not COMMIT_RE.fullmatch(commit):
         raise MetadataError(f"Invalid commit sha: {commit!r} (expected 7-64 hex characters)")
+    if set(commit) == {"0"}:
+        raise MetadataError(f"Invalid commit sha: {commit!r} (placeholder commit)")
 
     return PanoptesMetadata(
         rule_id=parsed_id,
@@ -103,7 +106,8 @@ def parse_tag(tag: str | None) -> PanoptesMetadata | None:
 
 
 def strip_marker(text: str | None) -> str:
-    return MARKER_RE.sub("", text or "").strip()
+    """Remove any existing marker, including stale or malformed ones."""
+    return MARKER_LIKE_RE.sub("", text or "").strip()
 
 
 def inject_description(description: str | None, metadata: PanoptesMetadata) -> str:
