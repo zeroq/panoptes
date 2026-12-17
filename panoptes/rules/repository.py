@@ -78,6 +78,7 @@ class SyncResult:
     updated: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     archived: list[str] = field(default_factory=list)
+    unmapped_authors: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -178,6 +179,28 @@ def pull_repository(repo_path: Path, *, remote_url: str, branch: str) -> None:
 def current_commit_sha(repo_path: Path) -> str:
     result = _run_git(repo_path, "rev-parse", "HEAD", check=False)
     return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def git_author_email(repo_path: Path, file_path: Path) -> str:
+    """Return the git author email for the last commit touching ``file_path``."""
+    try:
+        relative = Path(file_path).resolve().relative_to(Path(repo_path).resolve())
+    except ValueError:
+        relative = Path(file_path).name
+    result = _run_git(repo_path, "log", "-1", "--format=%ae", "--", str(relative), check=False)
+    email = result.stdout.strip() if result.returncode == 0 else ""
+    if email:
+        return email
+    head = _run_git(repo_path, "log", "-1", "--format=%ae", check=False)
+    return head.stdout.strip() if head.returncode == 0 else ""
+
+
+def _resolve_sync_author(email: str):
+    if not email:
+        return None
+    user_model = get_user_model()
+    matches = list(user_model.objects.filter(email__iexact=email)[:2])
+    return matches[0] if len(matches) == 1 else None
 
 
 def discover_rule_files(repo_path: Path, rules_subdir: str = "rules") -> list[Path]:
@@ -367,7 +390,7 @@ def _update_rule_fields(rule: Rule, spec: RuleSpec, owner, *, dry_run: bool = Fa
     return changed
 
 
-def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str) -> RuleVersion:
+def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str, author=None) -> RuleVersion:
     kwargs = {
         "rule": rule,
         "body": spec.body,
@@ -376,12 +399,21 @@ def _create_sync_version(rule: Rule, spec: RuleSpec, commit_sha: str) -> RuleVer
         "change_summary": spec.change_summary or "Synced from Git",
         "exceptions": list(spec.exceptions),
     }
+    if author is not None:
+        kwargs["author"] = author
     if spec.version is not None:
         kwargs["version"] = spec.version
     return create_rule_version(**kwargs)
 
 
-def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str, *, dry_run: bool = False) -> str:
+def _apply_spec(
+    spec: RuleSpec,
+    repo_path: Path,
+    commit_sha: str,
+    *,
+    dry_run: bool = False,
+    author=None,
+) -> str:
     owner = None
     if spec.owner is not None:
         user_model = get_user_model()
@@ -412,7 +444,7 @@ def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str, *, dry_run: bo
             owner=owner,
             body=None,
         )
-        _create_sync_version(rule, spec, commit_sha)
+        _create_sync_version(rule, spec, commit_sha, author)
         return "created"
 
     changed = _update_rule_fields(rule, spec, owner, dry_run=dry_run)
@@ -427,7 +459,7 @@ def _apply_spec(spec: RuleSpec, repo_path: Path, commit_sha: str, *, dry_run: bo
         return "updated" if changed or status_changed else "skipped"
 
     if not dry_run:
-        _create_sync_version(rule, spec, commit_sha)
+        _create_sync_version(rule, spec, commit_sha, author)
     return "updated"
 
 
@@ -488,9 +520,13 @@ def sync_rules(
     seen_rule_ids: set[str] = set()
     seen_rule_keys: set[tuple[str, str]] = set()
     for spec_path in discover_rule_files(path, rules_subdir):
+        author_email = ""
+        author = None
         try:
             spec = load_rule_spec(spec_path, path)
-            outcome = _apply_spec(spec, path, commit_sha, dry_run=dry_run)
+            author_email = git_author_email(path, spec_path)
+            author = _resolve_sync_author(author_email)
+            outcome = _apply_spec(spec, path, commit_sha, dry_run=dry_run, author=author)
             if spec.rule_id:
                 seen_rule_ids.add(str(spec.rule_id))
             else:
@@ -501,6 +537,13 @@ def sync_rules(
             result.errors.append(f"{spec_path}: {exc}")
         else:
             getattr(result, outcome).append(str(spec_path))
+            if (
+                outcome in ("created", "updated")
+                and author_email
+                and author is None
+                and author_email not in result.unmapped_authors
+            ):
+                result.unmapped_authors.append(author_email)
 
     # Rules that no longer exist in Git are archived, never deleted, so history
     # stays intact and they can be restored if the file reappears.

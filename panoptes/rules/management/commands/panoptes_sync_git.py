@@ -57,6 +57,8 @@ class Command(BaseCommand):
             self.stdout.write(f"{label}: {len(getattr(result, label))}")
         for rule_id in result.archived:
             self.stdout.write(f"archived rule: {rule_id}")
+        for email in result.unmapped_authors:
+            self.stdout.write(f"unmapped author: {email}")
         for error in result.errors:
             self.stderr.write(f"error: {error}")
 

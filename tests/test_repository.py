@@ -4,6 +4,7 @@ from io import StringIO
 
 import pytest
 import yaml
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.utils.text import slugify
 
@@ -34,8 +35,8 @@ def _git(repo, *args):
     )
 
 
-def _commit(repo, message="update"):
-    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+def _commit(repo, message="update", *, email="test@example.com", name="Test"):
+    identity = ["-c", f"user.name={name}", "-c", f"user.email={email}"]
     _git(repo, *identity, "add", "-A")
     _git(repo, *identity, "commit", "-m", message)
 
@@ -597,3 +598,61 @@ def test_sync_reports_diverged_branch_clearly(tmp_path):
 
     with pytest.raises(RuleSyncError, match="diverged"):
         sync_rules(repo_path=local, remote_url=str(bare), branch="main")
+
+
+def test_sync_maps_commit_author_email_to_user(rules_repo, engineer_user):
+    engineer_user.email = "Engineer@Example.com"
+    engineer_user.save(update_fields=["email"])
+    write_rule(rules_repo)
+    _commit(rules_repo, email="engineer@example.com", name="Engineer")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    version = rule.latest_version
+    assert version.author == engineer_user
+    assert result.unmapped_authors == []
+
+
+def test_sync_reports_unmapped_commit_author(rules_repo):
+    write_rule(rules_repo)
+    _commit(rules_repo, email="ghost@example.com", name="Ghost")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.latest_version.author is None
+    assert result.unmapped_authors == ["ghost@example.com"]
+
+
+def test_sync_ignores_ambiguous_author_email(rules_repo):
+    user_model = get_user_model()
+    user_model.objects.create_user(
+        username="one", password="pw-one-123", email="shared@example.com"
+    )
+    user_model.objects.create_user(
+        username="two", password="pw-two-123", email="shared@example.com"
+    )
+    write_rule(rules_repo)
+    _commit(rules_repo, email="shared@example.com")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule = Rule.objects.get(name="Suspicious Login")
+    assert rule.latest_version.author is None
+    assert result.unmapped_authors == ["shared@example.com"]
+
+
+def test_sync_command_reports_unmapped_author(rules_repo):
+    write_rule(rules_repo)
+    _commit(rules_repo, email="ghost@example.com")
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        stdout=stdout,
+    )
+
+    assert "unmapped author: ghost@example.com" in stdout.getvalue()
