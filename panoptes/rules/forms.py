@@ -4,7 +4,7 @@ from django import forms
 from django.db.models import Q
 
 from panoptes.accounts.forms import INPUT_CLASS
-from panoptes.rules.models import Platform, Rule, RuleStatus, Severity, Tag, VersionBump
+from panoptes.rules.models import Platform, Rule, RuleStatus, Severity, VersionBump
 from panoptes.rules.tags import normalize_tags
 from panoptes.rules.validation import validate_body
 
@@ -46,15 +46,20 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
         label="Status",
         choices=_choices("All statuses", RuleStatus.choices),
     )
-    tag = forms.ChoiceField(required=False, label="Tag", choices=())
+    tag = forms.CharField(
+        required=False,
+        label="Tag",
+        widget=forms.TextInput(
+            attrs={
+                "list": "tag-options",
+                "placeholder": "All tags",
+                "autocomplete": "off",
+            }
+        ),
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        tag_names = Tag.objects.order_by("name").values_list("name", flat=True)
-        self.fields["tag"].choices = [
-            ("", "All tags"),
-            *((name, name) for name in tag_names),
-        ]
         self._style()
 
     def filter_queryset(self, queryset):
@@ -73,8 +78,14 @@ class RuleFilterForm(StyledFormMixin, forms.Form):
             queryset = queryset.filter(platform=data["platform"])
         if data.get("severity"):
             queryset = queryset.filter(severity=data["severity"])
-        if data.get("tag"):
-            queryset = queryset.filter(tag_links__name=data["tag"])
+        tag = data.get("tag", "").strip()
+        if tag:
+            try:
+                tag = normalize_tags([tag])[0]
+            except ValueError:
+                queryset = queryset.none()
+            else:
+                queryset = queryset.filter(tag_links__name=tag)
         if data.get("status"):
             queryset = queryset.filter(status=data["status"])
         else:

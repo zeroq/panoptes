@@ -6,9 +6,10 @@ from datetime import timedelta
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import Prefetch
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_GET
 
 from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
@@ -20,7 +21,7 @@ from panoptes.rules.forms import (
     RuleFilterForm,
     RuleMetadataForm,
 )
-from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, VersionBump
+from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, Tag, VersionBump
 from panoptes.rules.repository import (
     PLATFORM_QUERY_EXTENSIONS,
     publish_rule_version,
@@ -37,6 +38,7 @@ from panoptes.rules.validation import ValidationIssue, ValidationResult, validat
 from panoptes.telemetry.services import summarize_metric_samples, summarize_rule
 
 METRICS_WINDOW_DAYS = 30
+TAG_SEARCH_LIMIT = 20
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,18 @@ def _detail_context(
 
 
 @login_required
+@require_GET
+def tag_search(request):
+    """Return a small page of normalized tag names for catalog autocomplete."""
+    query = request.GET.get("q", "").strip()
+    tags = Tag.objects.order_by("name")
+    if query:
+        tags = tags.filter(name__icontains=query)
+    names = list(tags.values_list("name", flat=True)[:TAG_SEARCH_LIMIT])
+    return JsonResponse({"results": names})
+
+
+@login_required
 def rule_list(request):
     form = RuleFilterForm(request.GET or None)
     rules = form.filter_queryset(_rule_queryset())
@@ -180,6 +194,8 @@ def rule_list(request):
         "rule_count": rules.count(),
     }
     template = "rules/_rule_table.html" if _is_htmx(request) else "rules/list.html"
+    if template == "rules/list.html":
+        context["tag_options"] = Tag.objects.order_by("name").values_list("name", flat=True)
     return render(request, template, context)
 
 

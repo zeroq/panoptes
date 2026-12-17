@@ -165,6 +165,43 @@
 
   const searchInput = document.getElementById("id_q");
   const filterForm = document.getElementById("rule-filter-form");
+  const tagInput = document.getElementById("id_tag");
+  const tagOptions = document.getElementById("tag-options");
+  const tagSearchUrl = filterForm ? filterForm.dataset.tagSearchUrl : "";
+  let tagRequest = null;
+  let tagTimer = null;
+
+  const loadTagOptions = (query) => {
+    if (!tagOptions || !tagSearchUrl) return;
+    if (tagRequest) tagRequest.abort();
+    const controller = new AbortController();
+    tagRequest = controller;
+    const url = `${tagSearchUrl}?q=${encodeURIComponent(query || "")}`;
+    fetch(url, {
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      signal: controller.signal,
+    })
+      .then((response) => (response.ok ? response.json() : { results: [] }))
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const options = (data.results || []).map((name) => {
+          const option = document.createElement("option");
+          option.value = name;
+          return option;
+        });
+        tagOptions.replaceChildren(...options);
+      })
+      .catch(() => {});
+  };
+
+  if (tagInput && tagOptions && tagSearchUrl) {
+    const scheduleTagLoad = () => {
+      clearTimeout(tagTimer);
+      tagTimer = setTimeout(() => loadTagOptions(tagInput.value), 150);
+    };
+    tagInput.addEventListener("focus", () => loadTagOptions(tagInput.value));
+    tagInput.addEventListener("input", scheduleTagLoad);
+  }
 
   const clearFilters = () => {
     if (!filterForm) return;

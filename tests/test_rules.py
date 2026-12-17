@@ -1,8 +1,10 @@
 import pytest
+from django import forms
 from django.db import IntegrityError, transaction
 from django.urls import reverse
 
 from panoptes.accounts.models import AuditLog
+from panoptes.rules.forms import RuleFilterForm
 from panoptes.rules.models import (
     ExceptionKind,
     Platform,
@@ -23,6 +25,7 @@ from panoptes.rules.services import (
     restore_rule,
     set_rule_status,
 )
+from panoptes.rules.views import TAG_SEARCH_LIMIT
 
 
 @pytest.fixture
@@ -581,6 +584,72 @@ def test_catalog_filters_by_tag(rule, engineer_user, client):
     option = b'<option value="identity"'
     assert option in response.content
     assert other.tag_links.filter(name="cloud").exists()
+
+
+@pytest.mark.django_db
+def test_filter_form_does_not_preload_tags(django_assert_num_queries):
+    Tag.objects.create(name="identity")
+
+    with django_assert_num_queries(0):
+        form = RuleFilterForm()
+
+    assert isinstance(form.fields["tag"].widget, forms.TextInput)
+    assert form.fields["tag"].widget.attrs["list"] == "tag-options"
+
+
+@pytest.mark.django_db
+def test_tag_search_endpoint_returns_filtered_limited_tags(engineer_user, client):
+    Tag.objects.bulk_create(
+        [Tag(name=f"cloud-{index:02d}") for index in range(25)] + [Tag(name="identity")]
+    )
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:tag_search"), {"q": "cloud"})
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert len(results) == TAG_SEARCH_LIMIT
+    assert results == [f"cloud-{index:02d}" for index in range(TAG_SEARCH_LIMIT)]
+    assert "identity" not in results
+
+
+@pytest.mark.django_db
+def test_tag_search_requires_login(client):
+    response = client.get(reverse("rules:tag_search"), {"q": "cloud"})
+
+    assert response.status_code == 302
+    assert reverse("accounts:login") in response.url
+
+
+@pytest.mark.django_db
+def test_catalog_uses_tag_autocomplete_with_noscript_fallback(rule, engineer_user, client):
+    other = Tag.objects.create(name="cloud")
+    rule.tags = ["identity"]
+    rule.save(update_fields=["tags", "updated_at"])
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:list"))
+
+    content = response.content
+    assert b'list="tag-options"' in content
+    assert b'<datalist id="tag-options">' in content
+    assert b"<noscript>" in content
+    assert b'id="id_tag_fallback"' in content
+    assert b'<option value="cloud"' in content
+    assert f'data-tag-search-url="{reverse("rules:tag_search")}"'.encode() in content
+    assert other.name == "cloud"
+
+
+@pytest.mark.django_db
+def test_catalog_filters_by_normalized_tag_input(rule, engineer_user, client):
+    rule.tags = ["identity"]
+    rule.save(update_fields=["tags", "updated_at"])
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:list"), {"tag": " Identity "})
+
+    assert response.status_code == 200
+    assert response.context["rules"].get() == rule
 
 
 @pytest.mark.django_db
