@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block title %}Orphaned commit {{ commit.short_sha }} · {{ rule.name }} · Panoptes{% endblock %}
+
+{% block content %}
+  <div class="space-y-6">
+    <nav class="text-sm text-slate-500" aria-label="Breadcrumb">
+      <a href="{% url 'rules:list' %}" class="hover:text-white">Rules</a>
+      <span class="mx-2 text-slate-700">/</span>
+      <a href="{% url 'rules:detail' rule.pk %}" class="hover:text-white">{{ rule.name }}</a>
+      <span class="mx-2 text-slate-700">/</span>
+      <span class="font-mono text-slate-300">{{ commit.short_sha }}</span>
+    </nav>
+
+    <header class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-semibold">
+          Orphaned commit
+          <span class="font-mono text-lg text-slate-400">{{ commit.short_sha }}</span>
+        </h1>
+        <p class="mt-1 text-sm text-slate-400">
+          {{ rule.name }} · metadata marker
+          <span class="font-mono text-slate-300">v{{ commit.version }}</span>
+        </p>
+      </div>
+      <a
+        href="{% url 'rules:detail' rule.pk %}"
+        class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+      >
+        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+        Back to rule
+      </a>
+    </header>
+
+    <div class="flex items-start gap-2 rounded-lg border border-amber-700/60 bg-amber-950/30 p-4 text-sm text-amber-100" role="status">
+      <i class="fa-solid fa-triangle-exclamation mt-0.5 text-amber-300" aria-hidden="true"></i>
+      <div>
+        <p class="font-medium">{{ commit.label }}</p>
+        <p class="mt-1 text-xs text-amber-100/80">
+          The commit remains in Git without being adopted as a new version. Run
+          <code class="font-mono">panoptes_sync_git</code> to reconcile adoptable commits; duplicate or
+          older commits stay annotated here.
+        </p>
+      </div>
+    </div>
+
+    <section class="grid gap-4 rounded-lg border border-slate-700 bg-slate-900 p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="sm:col-span-2">
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Commit SHA</h2>
+        <p class="mt-1 break-all font-mono text-sm text-slate-200">{{ commit.sha }}</p>
+      </div>
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Marker version</h2>
+        <p class="mt-1 font-mono text-sm text-slate-200">v{{ commit.version }}</p>
+      </div>
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Reason</h2>
+        <p class="mt-1 text-sm text-amber-200">{{ commit.label }}</p>
+      </div>
+      <div class="sm:col-span-2">
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Commit message</h2>
+        <p class="mt-1 text-sm text-slate-300">{{ commit.message|default:"—" }}</p>
+      </div>
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Author email</h2>
+        <p class="mt-1 break-all font-mono text-xs text-slate-300">{{ commit.author_email|default:"—" }}</p>
+      </div>
+      <div>
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Committed</h2>
+        <p class="mt-1 font-mono text-xs text-slate-300">{{ commit.committed_at|default:"—" }}</p>
+      </div>
+      <div class="sm:col-span-2">
+        <h2 class="text-xs uppercase tracking-wide text-slate-500">Rule metadata path</h2>
+        <p class="mt-1 break-all font-mono text-xs text-slate-300">{{ commit.path }}</p>
+      </div>
+      {% if commit.change_summary %}
+        <div class="sm:col-span-2">
+          <h2 class="text-xs uppercase tracking-wide text-slate-500">Change summary</h2>
+          <p class="mt-1 text-sm text-slate-300">{{ commit.change_summary }}</p>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="overflow-hidden rounded-lg border border-slate-700 bg-slate-900">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+        <h2 class="flex items-center gap-2 text-sm font-medium text-slate-300">
+          <i class="fa-solid fa-code text-indigo-400" aria-hidden="true"></i>
+          Query at this commit
+          <span class="font-mono text-xs text-slate-500">.{{ query_extension }}</span>
+        </h2>
+        <span class="font-mono text-xs text-slate-500">{{ commit.body|length }} bytes</span>
+      </div>
+      <pre class="overflow-x-auto bg-slate-950 px-4 py-3 font-mono text-xs leading-5 text-slate-200"><code>{{ commit.body }}</code></pre>
+    </section>
+
+    {% include "rules/_diff.html" %}
+  </div>
+{% endblock %}

@@ -11,10 +11,13 @@ from django.utils.text import slugify
 
 from panoptes.accounts.models import AuditLog
 from panoptes.rules import repository
-from panoptes.rules.models import Platform, Rule, RuleStatus, Severity
+from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, Severity
 from panoptes.rules.repository import (
     RuleSyncError,
+    commit_rule_snapshot,
+    orphaned_commits_for_rule,
     publish_rule_version,
+    reconcile_git_versions,
     sync_rules,
     update_rule_metadata,
 )
@@ -867,3 +870,236 @@ def test_sync_command_reports_unmapped_author(rules_repo):
     )
 
     assert "unmapped author: ghost@example.com" in stdout.getvalue()
+
+
+def test_sync_reconciles_orphaned_publish_commit(rules_repo):
+    rule = create_rule(
+        name="Orphaned Publish",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+    )
+    orphan_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.1",
+        body="process.name = 'wget'",
+        change_summary="Orphaned publish",
+        repo_path=rules_repo,
+    )
+    assert not RuleVersion.objects.filter(commit_sha=orphan_sha).exists()
+
+    detected = orphaned_commits_for_rule(rule, repo_path=rules_repo)
+    assert [(entry.sha, entry.version, entry.reason) for entry in detected] == [
+        (orphan_sha, "0.1.1", "unindexed")
+    ]
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule.refresh_from_db()
+    version = rule.latest_version
+    assert version.semver == "0.1.1"
+    assert version.body == "process.name = 'wget'"
+    assert version.commit_sha == orphan_sha
+    assert version.change_summary == "Orphaned publish"
+    assert result.adopted_commits == [f"{rule.pk} v0.1.1 ({orphan_sha})"]
+    assert result.orphaned_commits == []
+    assert orphaned_commits_for_rule(rule, repo_path=rules_repo) == []
+    audit = AuditLog.objects.get(action="rule.version_reconcile")
+    assert audit.target_id == str(version.pk)
+    assert audit.metadata["commit_sha"] == orphan_sha
+    assert audit.metadata["version"] == "0.1.1"
+
+
+def test_sync_reconcile_is_idempotent(rules_repo):
+    rule = create_rule(
+        name="Idempotent Reconcile",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    orphan_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.1",
+        body="process.name = 'wget'",
+        repo_path=rules_repo,
+    )
+
+    first = sync_rules(repo_path=rules_repo, pull=False)
+    second = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert first.adopted_commits == [f"{rule.pk} v0.1.1 ({orphan_sha})"]
+    assert second.adopted_commits == []
+    assert second.orphaned_commits == []
+    assert rule.versions.count() == 2
+    assert AuditLog.objects.filter(action="rule.version_reconcile").count() == 1
+
+
+def test_sync_fresh_repo_does_not_report_orphan_for_created_rule(rules_repo):
+    write_rule(rules_repo, version="0.1.0")
+    _commit(rules_repo)
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    assert result.created and not result.orphaned_commits
+    rule = Rule.objects.get()
+    assert rule.latest_version.semver == "0.1.0"
+    assert orphaned_commits_for_rule(rule, repo_path=rules_repo) == []
+
+
+def test_sync_dry_run_detects_orphaned_commit_without_adopting(rules_repo):
+    rule = create_rule(
+        name="Dry Run Orphan",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    orphan_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.1",
+        body="process.name = 'wget'",
+        repo_path=rules_repo,
+    )
+
+    result = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+
+    assert result.adopted_commits == []
+    assert result.orphaned_commits == [orphan_sha]
+    rule.refresh_from_db()
+    assert rule.versions.count() == 1
+    assert not AuditLog.objects.filter(action="rule.version_reconcile").exists()
+
+
+def test_reconcile_annotates_duplicate_commit_for_existing_version(rules_repo):
+    rule = create_rule(
+        name="Duplicate Commit",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    first = publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+    )
+    duplicate_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.0",
+        body="process.name = 'duplicate'",
+        change_summary="Retry wrote a second commit",
+        repo_path=rules_repo,
+    )
+    assert duplicate_sha != first.commit_sha
+
+    reconciled = reconcile_git_versions(repo_path=rules_repo)
+
+    assert reconciled.adopted == []
+    assert [(entry.sha, entry.reason) for entry in reconciled.orphaned] == [
+        (duplicate_sha, "duplicate")
+    ]
+    assert rule.versions.count() == 1
+    assert rule.latest_version.commit_sha == first.commit_sha
+    assert not AuditLog.objects.filter(action="rule.version_reconcile").exists()
+    detected = orphaned_commits_for_rule(rule, repo_path=rules_repo)
+    assert [(entry.sha, entry.version, entry.reason) for entry in detected] == [
+        (duplicate_sha, "0.1.0", "duplicate")
+    ]
+
+
+def test_reconcile_annotates_unindexed_commit_older_than_latest(rules_repo):
+    rule = create_rule(
+        name="Older Orphan",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        repo_path=rules_repo,
+    )
+    publish_rule_version(
+        rule=rule,
+        body="process.name = 'wget'",
+        bump="minor",
+        repo_path=rules_repo,
+    )
+    older_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.5",
+        body="process.name = 'older'",
+        change_summary="Historical orphan",
+        repo_path=rules_repo,
+    )
+
+    reconciled = reconcile_git_versions(repo_path=rules_repo)
+
+    assert reconciled.adopted == []
+    assert [(entry.sha, entry.reason) for entry in reconciled.orphaned] == [
+        (older_sha, "out_of_order")
+    ]
+    assert rule.versions.count() == 2
+    assert not AuditLog.objects.filter(action="rule.version_reconcile").exists()
+
+
+def test_sync_command_reports_remaining_orphaned_commit(rules_repo):
+    rule = create_rule(
+        name="Annotated Orphan",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    older_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.0.9",
+        body="process.name = 'older'",
+        repo_path=rules_repo,
+    )
+    commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.1",
+        body="process.name = 'wget'",
+        repo_path=rules_repo,
+    )
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        stdout=stdout,
+    )
+    output = stdout.getvalue()
+
+    assert "reconciled commits: 1" in output
+    assert "orphaned commits: 1" in output
+    assert f"orphaned commit: {older_sha}" in output
+
+
+def test_sync_command_reports_reconciled_and_orphaned_commits(rules_repo):
+    rule = create_rule(
+        name="Reported Orphan",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+    )
+    publish_rule_version(rule=rule, body="process.name = 'curl'", repo_path=rules_repo)
+    orphan_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.1.1",
+        body="process.name = 'wget'",
+        repo_path=rules_repo,
+    )
+
+    stdout = StringIO()
+    call_command(
+        "panoptes_sync_git",
+        repo_path=str(rules_repo),
+        no_pull=True,
+        stdout=stdout,
+    )
+    output = stdout.getvalue()
+
+    assert "reconciled commits: 1" in output
+    assert f"reconciled commit: {rule.pk} v0.1.1 ({orphan_sha})" in output
+    assert "orphaned commits: 0" in output

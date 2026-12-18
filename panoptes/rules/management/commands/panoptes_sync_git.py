@@ -55,6 +55,12 @@ class Command(BaseCommand):
             self.stdout.write("dry run: no changes written")
         for label in ("created", "updated", "skipped", "archived"):
             self.stdout.write(f"{label}: {len(getattr(result, label))}")
+        self.stdout.write(f"reconciled commits: {len(result.adopted_commits)}")
+        for entry in result.adopted_commits:
+            self.stdout.write(f"reconciled commit: {entry}")
+        self.stdout.write(f"orphaned commits: {len(result.orphaned_commits)}")
+        for sha in result.orphaned_commits:
+            self.stdout.write(f"orphaned commit: {sha}")
         self.stdout.write(f"skipped archived status: {len(result.skipped_archived_statuses)}")
         for path in result.skipped_archived_statuses:
             self.stdout.write(f"archived status kept: {path}")

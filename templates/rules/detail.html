@@ -272,6 +272,33 @@
               <li class="px-4 py-8 text-center text-sm text-slate-500">No versions yet.</li>
             {% endfor %}
           </ol>
+          {% if orphan_commits %}
+            <div class="border-t border-amber-900/60 bg-amber-950/20 px-4 py-3">
+              <h3 class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-amber-300">
+                <i class="fa-solid fa-code-commit" aria-hidden="true"></i>
+                Orphaned commits
+                <span class="font-mono font-normal text-amber-400/80">{{ orphan_commits|length }}</span>
+              </h3>
+              <p class="mt-1 text-xs text-slate-400">
+                Git commits whose metadata marker has no matching indexed version.
+              </p>
+              <ul class="mt-2 space-y-2">
+                {% for commit in orphan_commits %}
+                  <li class="rounded border border-amber-900/60 bg-slate-950/50 p-2 text-xs">
+                    <a
+                      href="{% url 'rules:orphan' rule.pk commit.sha %}"
+                      class="font-mono text-amber-200 hover:text-amber-100"
+                    >
+                      {{ commit.short_sha }}
+                    </a>
+                    <span class="ml-1 font-mono text-slate-300">v{{ commit.version }}</span>
+                    <span class="mt-1 block text-amber-200/90">{{ commit.label }}</span>
+                    <span class="mt-1 block text-slate-500">{{ commit.message|default:"No commit message" }}</span>
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
         </section>
       </aside>
     </div>

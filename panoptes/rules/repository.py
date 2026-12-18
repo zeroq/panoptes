@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import posixpath
 import subprocess
 import uuid
 from dataclasses import dataclass, field
@@ -82,6 +83,56 @@ class SyncResult:
     archived: list[str] = field(default_factory=list)
     skipped_archived_statuses: list[str] = field(default_factory=list)
     unmapped_authors: list[str] = field(default_factory=list)
+    adopted_commits: list[str] = field(default_factory=list)
+    orphaned_commits: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class GitCommitSnapshot:
+    sha: str
+    author_email: str
+    message: str
+    committed_at: str
+    path: str
+    spec: RuleSpec
+
+
+ORPHAN_REASON_LABELS = {
+    "unindexed": "Commit is not indexed as a rule version",
+    "out_of_order": "Commit version is older than the latest indexed version",
+    "duplicate": "Duplicate commit for an already indexed version",
+    "missing_rule": "Rule is missing from the database",
+}
+
+
+@dataclass(frozen=True)
+class OrphanedCommit:
+    sha: str
+    rule_id: str
+    version: str
+    path: str
+    reason: str
+    author_email: str
+    message: str
+    committed_at: str
+    change_summary: str
+    body: str
+    name: str
+
+    @property
+    def short_sha(self) -> str:
+        return self.sha[:12]
+
+    @property
+    def label(self) -> str:
+        return ORPHAN_REASON_LABELS.get(self.reason, self.reason)
+
+
+@dataclass
+class ReconcileResult:
+    adopted: list[dict[str, str]] = field(default_factory=list)
+    orphaned: list[OrphanedCommit] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -255,14 +306,13 @@ def _load_exceptions(data: dict) -> tuple[dict, ...]:
     return tuple(exceptions)
 
 
-def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise RuleSyncError(f"invalid YAML: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuleSyncError("rule metadata must be a mapping")
-
+def _parse_rule_spec(
+    data: dict,
+    path: Path,
+    repo_root: Path,
+    *,
+    body: str | None = None,
+) -> RuleSpec:
     name = str(data.get("name") or "").strip()
     platform_raw = str(data.get("platform") or "").strip()
     if not name or not platform_raw:
@@ -318,7 +368,7 @@ def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
         path=path,
         name=name,
         platform=platform.value,
-        body=_load_body(data, path, repo_root),
+        body=_load_body(data, path, repo_root) if body is None else body,
         description=str(data.get("description") or ""),
         severity=severity.value,
         status=status.value,
@@ -330,6 +380,308 @@ def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
         owner=owner,
         change_summary=str(data.get("change_summary") or ""),
     )
+
+
+def load_rule_spec(path: Path, repo_root: Path) -> RuleSpec:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise RuleSyncError(f"invalid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuleSyncError("rule metadata must be a mapping")
+    return _parse_rule_spec(data, path, repo_root)
+
+
+def _git_show_file(repo_path: Path, sha: str, rel_path: str) -> str | None:
+    result = _run_git(repo_path, "show", f"{sha}:{rel_path}", check=False)
+    if result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def _git_rule_body(repo_path: Path, sha: str, rel_path: str, data: dict) -> str:
+    if data.get("query") is not None:
+        return str(data["query"])
+    rel_dir = posixpath.dirname(rel_path)
+    query_file = data.get("query_file")
+    if query_file:
+        candidate = posixpath.normpath(posixpath.join(rel_dir, str(query_file)))
+        if candidate.startswith("../") or candidate == "..":
+            raise RuleSyncError(f"query_file escapes repository: {query_file}")
+        content = _git_show_file(repo_path, sha, candidate)
+        if content is None:
+            raise RuleSyncError(f"query_file not found: {query_file}")
+        return content
+    tree = _run_git(
+        repo_path,
+        "ls-tree",
+        "-r",
+        "--name-only",
+        sha,
+        "--",
+        rel_dir,
+        check=False,
+    )
+    if tree.returncode == 0:
+        siblings = [
+            line
+            for line in tree.stdout.splitlines()
+            if posixpath.dirname(line) == rel_dir and posixpath.basename(line).startswith("query.")
+        ]
+        if len(siblings) == 1:
+            content = _git_show_file(repo_path, sha, siblings[0])
+            if content is not None:
+                return content
+    raise RuleSyncError("no query_file, query, or single query.* file found")
+
+
+def _iter_git_rule_snapshots(
+    repo_path: Path,
+    rules_subdir: str = "rules",
+):
+    """Yield rule snapshots from commits touching metadata files.
+
+    Each snapshot carries the rule id and version marker from the committed
+    ``rule.yaml``/``rule.yml``. Malformed or marker-less commits are skipped.
+    """
+    if not (repo_path / ".git").exists():
+        return
+    result = _run_git(
+        repo_path,
+        "log",
+        "--reverse",
+        "--no-renames",
+        "--format=__PANOPTES_COMMIT__%H%x1f%aI%x1f%ae%x1f%s",
+        "--name-only",
+        "--",
+        rules_subdir,
+        check=False,
+    )
+    if result.returncode != 0:
+        return
+
+    commits: list[dict] = []
+    pending: dict | None = None
+    marker = "__PANOPTES_COMMIT__"
+    for raw_line in result.stdout.splitlines():
+        line = raw_line.strip()
+        if line.startswith(marker):
+            if pending is not None:
+                commits.append(pending)
+            parts = line[len(marker) :].split("\x1f", 3)
+            if len(parts) != 4:
+                pending = None
+                continue
+            sha, committed_at, email, subject = parts
+            pending = {
+                "sha": sha,
+                "committed_at": committed_at,
+                "email": email,
+                "subject": subject,
+                "paths": [],
+            }
+        elif line and pending is not None:
+            pending["paths"].append(line)
+    if pending is not None:
+        commits.append(pending)
+
+    for commit in commits:
+        seen_paths: set[str] = set()
+        for rel_path in commit["paths"]:
+            if rel_path in seen_paths:
+                continue
+            seen_paths.add(rel_path)
+            if Path(rel_path).name not in METADATA_FILENAMES:
+                continue
+            if not rel_path.startswith(f"{rules_subdir}/"):
+                continue
+            content = _git_show_file(repo_path, commit["sha"], rel_path)
+            if content is None:
+                continue
+            try:
+                data = yaml.safe_load(content) or {}
+            except yaml.YAMLError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            try:
+                body = _git_rule_body(repo_path, commit["sha"], rel_path, data)
+                spec = _parse_rule_spec(data, Path(rel_path), repo_path, body=body)
+            except (RuleSyncError, ValueError, TypeError):
+                continue
+            if spec.rule_id is None or spec.version is None:
+                continue
+            yield GitCommitSnapshot(
+                sha=commit["sha"],
+                author_email=commit["email"],
+                message=commit["subject"],
+                committed_at=commit["committed_at"],
+                path=rel_path,
+                spec=spec,
+            )
+
+
+def _version_for_marker(rule_id: str, version: str) -> RuleVersion | None:
+    major, minor, patch = parse_semver(version)
+    return RuleVersion.objects.filter(
+        rule_id=rule_id,
+        major=major,
+        minor=minor,
+        patch=patch,
+    ).first()
+
+
+def _commit_matches_version(version: RuleVersion, sha: str) -> bool:
+    recorded = (version.commit_sha or "").strip().lower()
+    candidate = (sha or "").strip().lower()
+    if not recorded or not candidate:
+        return False
+    return candidate == recorded or candidate.startswith(recorded) or recorded.startswith(candidate)
+
+
+def _orphan_from_snapshot(snapshot: GitCommitSnapshot, reason: str) -> OrphanedCommit:
+    spec = snapshot.spec
+    return OrphanedCommit(
+        sha=snapshot.sha,
+        rule_id=str(spec.rule_id),
+        version=str(spec.version),
+        path=snapshot.path,
+        reason=reason,
+        author_email=snapshot.author_email,
+        message=snapshot.message,
+        committed_at=snapshot.committed_at,
+        change_summary=spec.change_summary,
+        body=spec.body,
+        name=spec.name,
+    )
+
+
+def orphaned_commits_for_rule(
+    rule: Rule,
+    *,
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+) -> list[OrphanedCommit]:
+    """Return Git commits for a rule that do not match an indexed version."""
+    path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
+    versions = {
+        (version.major, version.minor, version.patch): version
+        for version in RuleVersion.objects.filter(rule=rule)
+    }
+    latest_key = max(versions) if versions else None
+    orphans: list[OrphanedCommit] = []
+    for snapshot in _iter_git_rule_snapshots(path, rules_subdir):
+        spec = snapshot.spec
+        if str(spec.rule_id) != str(rule.pk):
+            continue
+        marker = parse_semver(str(spec.version))
+        version = versions.get(marker)
+        if version is not None:
+            if _commit_matches_version(version, snapshot.sha):
+                continue
+            reason = "duplicate"
+        elif latest_key is not None and marker <= latest_key:
+            reason = "out_of_order"
+        else:
+            reason = "unindexed"
+        orphans.append(_orphan_from_snapshot(snapshot, reason))
+    return list(reversed(orphans))
+
+
+def get_orphaned_commit(
+    rule: Rule,
+    sha: str,
+    *,
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+) -> OrphanedCommit | None:
+    candidate = (sha or "").strip().lower()
+    if not candidate:
+        return None
+    for entry in orphaned_commits_for_rule(
+        rule,
+        repo_path=repo_path,
+        rules_subdir=rules_subdir,
+    ):
+        if entry.sha.lower() == candidate or entry.sha.lower().startswith(candidate):
+            return entry
+    return None
+
+
+def reconcile_git_versions(
+    *,
+    repo_path: Path | str | None = None,
+    rules_subdir: str = "rules",
+    dry_run: bool = False,
+    actor=None,
+) -> ReconcileResult:
+    """Adopt unindexed commits into RuleVersion rows; annotate the rest.
+
+    Commits are processed oldest-first so consecutive orphaned publishes are
+    adopted in semver order. A commit is adopted only when its marker has no
+    RuleVersion, the rule exists, and the version is newer than the latest
+    indexed version. Duplicate or out-of-order commits remain orphaned and are
+    surfaced in the rule history/diff UI instead of being silently rewritten.
+    """
+    path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
+    result = ReconcileResult()
+    if not (path / ".git").exists():
+        return result
+    for snapshot in _iter_git_rule_snapshots(path, rules_subdir):
+        spec = snapshot.spec
+        assert spec.rule_id is not None and spec.version is not None
+        try:
+            existing = _version_for_marker(spec.rule_id, spec.version)
+            if existing is not None:
+                if not _commit_matches_version(existing, snapshot.sha):
+                    result.orphaned.append(_orphan_from_snapshot(snapshot, "duplicate"))
+                continue
+            rule = Rule.objects.filter(pk=spec.rule_id).first()
+            if rule is None:
+                result.orphaned.append(_orphan_from_snapshot(snapshot, "missing_rule"))
+                continue
+            latest = rule.latest_version
+            marker = parse_semver(spec.version)
+            if latest is not None and marker <= (latest.major, latest.minor, latest.patch):
+                result.orphaned.append(_orphan_from_snapshot(snapshot, "out_of_order"))
+                continue
+            if dry_run:
+                result.orphaned.append(_orphan_from_snapshot(snapshot, "unindexed"))
+                continue
+            author = _resolve_sync_author(snapshot.author_email)
+            version = create_rule_version(
+                rule=rule,
+                body=spec.body,
+                version=spec.version,
+                metadata=spec.metadata,
+                author=author,
+                commit_sha=snapshot.sha,
+                change_summary=spec.change_summary or snapshot.message or "Reconciled from Git",
+                exceptions=list(spec.exceptions),
+            )
+            record_audit(
+                actor,
+                "rule.version_reconcile",
+                target=version,
+                metadata={
+                    "rule_id": str(rule.pk),
+                    "version": version.semver,
+                    "commit_sha": snapshot.sha,
+                    "path": snapshot.path,
+                    "author_email": snapshot.author_email,
+                    "source": "git_reconcile",
+                },
+            )
+            result.adopted.append(
+                {
+                    "rule_id": str(rule.pk),
+                    "version": version.semver,
+                    "commit_sha": snapshot.sha,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            result.errors.append(f"{snapshot.path} ({snapshot.sha[:12]}): {exc}")
+    return result
 
 
 def _exception_signature(name, kind, expression, reason, metadata) -> tuple:
@@ -546,6 +898,16 @@ def sync_rules(
 
     result = SyncResult()
     commit_sha = current_commit_sha(path)
+    reconciled = reconcile_git_versions(
+        repo_path=path,
+        rules_subdir=rules_subdir,
+        dry_run=dry_run,
+    )
+    result.adopted_commits = [
+        f"{entry['rule_id']} v{entry['version']} ({entry['commit_sha']})"
+        for entry in reconciled.adopted
+    ]
+    result.errors.extend(f"git reconcile: {error}" for error in reconciled.errors)
     seen_rule_ids: set[str] = set()
     seen_rule_keys: set[tuple[str, str]] = set()
     for spec_path in discover_rule_files(path, rules_subdir):
@@ -576,6 +938,15 @@ def sync_rules(
                 and author_email not in result.unmapped_authors
             ):
                 result.unmapped_authors.append(author_email)
+
+    # A rule that was missing during reconciliation may be created from the
+    # current tree by this sync (or would be on a dry run). Its commits are no
+    # longer missing-rule orphans, so only report the remaining ones.
+    result.orphaned_commits = [
+        entry.sha
+        for entry in reconciled.orphaned
+        if not (entry.reason == "missing_rule" and entry.rule_id in seen_rule_ids)
+    ]
 
     # Rules that no longer exist in Git are archived, never deleted, so history
     # stays intact and they can be restored if the file reappears.
