@@ -3,8 +3,11 @@ from __future__ import annotations
 import logging
 
 from celery import shared_task
+from django.conf import settings
 
+from panoptes.connectors import ConnectorError
 from panoptes.deployments.connectors import connector_for_target
+from panoptes.deployments.contracts import verify_connector_contract
 from panoptes.deployments.drift import compare_managed_override, compare_remote_state
 from panoptes.deployments.errors import DeploymentConflict
 from panoptes.deployments.models import Deployment, DeploymentAction
@@ -146,3 +149,19 @@ def sync_all_deployments() -> dict:
     for deployment in deployments:
         check_deployment_drift.delay(str(deployment.pk))
     return {"queued": len(deployments)}
+
+
+@shared_task
+def verify_wiz_contract() -> dict:
+    """Scheduled read-only Wiz Defend contract check with persisted result."""
+    if not settings.PANOPTES_WIZ_ENABLED:
+        return {"status": "skipped", "reason": "wiz disabled"}
+    try:
+        check = verify_connector_contract()
+    except ConnectorError as exc:
+        return {"status": "error", "error": str(exc)}
+    return {
+        "status": "ok" if check.ok else "drift",
+        "check_id": str(check.pk),
+        "issue_count": len(check.issues),
+    }
