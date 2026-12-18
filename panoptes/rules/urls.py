@@ -6,6 +6,7 @@ app_name = "rules"
 
 urlpatterns = [
     path("", views.rule_list, name="list"),
+    path("sync/", views.rule_sync, name="sync"),
     path("tags/", views.tag_search, name="tag_search"),
     path("<uuid:pk>/", views.rule_detail, name="detail"),
     path("<uuid:pk>/validate/", views.rule_validate, name="validate"),

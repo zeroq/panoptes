@@ -10,7 +10,8 @@ vendor environments, and reports how well they perform in production.
 ## What it is
 
 - **Git-backed detection-as-code.** Rules live under `rules/<platform>/<rule-id>/`
-  in an external Git repository and are imported with `panoptes_sync_git`.
+  in Git and are imported with `panoptes_sync_git`. Engineers can also run the
+  import on demand with the **Sync from Git** button on `/rules/`.
 - **Immutable history.** Publishing creates a semantic version (`0.1.0`, `0.1.1`, …)
   plus a Git commit. Versions are never edited or deleted; changes create new versions.
   Git sync adopts unindexed commits when possible and surfaces remaining orphaned
@@ -55,7 +56,9 @@ python manage.py runserver
 ```
 
 Open `/rules/` for the catalog and `/admin/` for administration. Log in through
-`/accounts/login/`; new users default to the `viewer` role.
+`/accounts/login/`; new users default to the `viewer` role. Engineers can pull the
+configured rules repository and import changes with **Sync from Git** on the catalog
+page; the command below remains available for automation and dry runs.
 
 Useful commands:
 
@@ -64,7 +67,8 @@ pytest
 pytest --reuse-db --ds=panoptes.config.settings.test_postgres tests/test_rules_concurrency.py  # local PostgreSQL locking tests
 ruff check . && ruff format --check .
 ./scripts/build_css.sh                 # rebuild Tailwind CSS after template changes
-python manage.py panoptes_sync_git     # import rules from Git
+python manage.py panoptes_sync_git     # import rules from Git (or use /rules/ → Sync from Git)
+python manage.py panoptes_sync_git --dry-run  # preview without writing
 python manage.py panoptes_check_drift  # queue drift checks
 python manage.py panoptes_collect_metrics --sync
 python manage.py panoptes_prune_tags --dry-run

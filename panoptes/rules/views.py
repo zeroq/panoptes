@@ -9,8 +9,9 @@ from django.db.models import Count, Prefetch
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
+from panoptes.accounts.audit import record_audit
 from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
 from panoptes.connectors import (
@@ -41,6 +42,7 @@ from panoptes.rules.repository import (
     get_orphaned_commit,
     orphaned_commits_for_rule,
     publish_rule_version,
+    sync_rules,
     update_rule_metadata,
 )
 from panoptes.rules.services import (
@@ -247,11 +249,57 @@ def rule_list(request):
         "form": form,
         "rules": rules,
         "rule_count": rules.count(),
+        "can_sync": request.user.has_role(Role.ENGINEER),
     }
     template = "rules/_rule_table.html" if _is_htmx(request) else "rules/list.html"
     if template == "rules/list.html":
         context["tag_options"] = Tag.objects.order_by("name").values_list("name", flat=True)
     return render(request, template, context)
+
+
+@role_required(Role.ENGINEER)
+@require_POST
+def rule_sync(request):
+    """Pull the Git rules repository and import changes on demand."""
+    try:
+        result = sync_rules(actor=request.user)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Manual Git sync failed")
+        record_audit(
+            request.user,
+            "rule.sync_git",
+            metadata={"status": "error", "error_type": exc.__class__.__name__},
+        )
+        messages.error(request, f"Git sync failed: {exc}")
+        return redirect("rules:list")
+
+    record_audit(
+        request.user,
+        "rule.sync_git",
+        metadata={
+            "status": "success",
+            "created": len(result.created),
+            "updated": len(result.updated),
+            "archived": len(result.archived),
+            "reconciled": len(result.adopted_commits),
+            "orphaned": len(result.orphaned_commits),
+            "errors": len(result.errors),
+        },
+    )
+    summary = (
+        f"Git sync complete: {len(result.created)} created, "
+        f"{len(result.updated)} updated, {len(result.archived)} archived"
+    )
+    if result.adopted_commits:
+        summary += f", {len(result.adopted_commits)} reconciled"
+    if result.orphaned_commits:
+        summary += f", {len(result.orphaned_commits)} orphaned"
+    if result.errors:
+        details = "; ".join(result.errors[:3])
+        messages.warning(request, f"{summary}. {len(result.errors)} error(s): {details}")
+    else:
+        messages.success(request, f"{summary}.")
+    return redirect("rules:list")
 
 
 @login_required

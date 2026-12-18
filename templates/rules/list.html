@@ -15,9 +15,24 @@
           Search detections, inspect versions, and publish immutable changes.
         </p>
       </div>
-      <p class="text-xs text-slate-500">
-        Press <kbd class="font-mono text-slate-300">/</kbd> to search
-      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        {% if can_sync %}
+          <form method="post" action="{% url 'rules:sync' %}">
+            {% csrf_token %}
+            <button
+              type="submit"
+              class="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+              title="Pull the rules Git repository and import changes"
+            >
+              <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+              Sync from Git
+            </button>
+          </form>
+        {% endif %}
+        <p class="text-xs text-slate-500">
+          Press <kbd class="font-mono text-slate-300">/</kbd> to search
+        </p>
+      </div>
     </div>
 
     <form

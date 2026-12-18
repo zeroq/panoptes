@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from django import forms
 from django.db import IntegrityError, transaction
@@ -15,6 +17,7 @@ from panoptes.rules.models import (
     Tag,
 )
 from panoptes.rules.repository import (
+    RuleSyncError,
     commit_rule_snapshot,
     publish_rule_version,
     update_rule_metadata,
@@ -726,6 +729,94 @@ def test_catalog_search_matches_tags(rule, engineer_user, client):
     response = client.get(reverse("rules:list"), {"q": "lateral"})
 
     assert b"Suspicious Login" in response.content
+
+
+@pytest.mark.django_db
+def test_sync_button_only_visible_to_engineers(client, viewer_user, engineer_user):
+    client.force_login(viewer_user)
+    viewer_content = client.get(reverse("rules:list")).content.decode()
+    assert "Sync from Git" not in viewer_content
+
+    client.force_login(engineer_user)
+    engineer_content = client.get(reverse("rules:list")).content.decode()
+    assert "Sync from Git" in engineer_content
+    assert reverse("rules:sync") in engineer_content
+
+
+@pytest.mark.django_db
+def test_sync_view_requires_engineer(client, viewer_user, monkeypatch):
+    calls = []
+
+    def fake_sync(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            created=[], updated=[], archived=[], adopted_commits=[], orphaned_commits=[], errors=[]
+        )
+
+    monkeypatch.setattr("panoptes.rules.views.sync_rules", fake_sync)
+    client.force_login(viewer_user)
+
+    response = client.post(reverse("rules:sync"))
+
+    assert response.status_code == 403
+    assert calls == []
+
+
+@pytest.mark.django_db
+def test_sync_view_runs_sync_and_audits(client, engineer_user, monkeypatch):
+    result = SimpleNamespace(
+        created=["a"],
+        updated=["b"],
+        archived=["c"],
+        adopted_commits=["d"],
+        orphaned_commits=["e"],
+        errors=[],
+    )
+    calls = []
+
+    def fake_sync(**kwargs):
+        calls.append(kwargs)
+        return result
+
+    monkeypatch.setattr("panoptes.rules.views.sync_rules", fake_sync)
+    client.force_login(engineer_user)
+
+    response = client.post(reverse("rules:sync"), follow=True)
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "Git sync complete: 1 created, 1 updated, 1 archived" in content
+    assert "1 reconciled" in content
+    assert "1 orphaned" in content
+    assert calls == [{"actor": engineer_user}]
+    audit = AuditLog.objects.get(action="rule.sync_git")
+    assert audit.actor == engineer_user
+    assert audit.metadata == {
+        "status": "success",
+        "created": 1,
+        "updated": 1,
+        "archived": 1,
+        "reconciled": 1,
+        "orphaned": 1,
+        "errors": 0,
+    }
+
+
+@pytest.mark.django_db
+def test_sync_view_reports_errors_and_audits_failure(client, engineer_user, monkeypatch):
+    def fake_sync(**kwargs):
+        raise RuleSyncError("Git fetch failed")
+
+    monkeypatch.setattr("panoptes.rules.views.sync_rules", fake_sync)
+    client.force_login(engineer_user)
+
+    response = client.post(reverse("rules:sync"), follow=True)
+
+    assert response.status_code == 200
+    assert "Git sync failed: Git fetch failed" in response.content.decode()
+    audit = AuditLog.objects.get(action="rule.sync_git")
+    assert audit.actor == engineer_user
+    assert audit.metadata == {"status": "error", "error_type": "RuleSyncError"}
 
 
 @pytest.mark.django_db

@@ -888,6 +888,7 @@ def sync_rules(
     pull: bool = True,
     rules_subdir: str = "rules",
     dry_run: bool = False,
+    actor=None,
 ) -> SyncResult:
     path = Path(repo_path) if repo_path is not None else Path(settings.PANOPTES_RULES_LOCAL_PATH)
     url = settings.PANOPTES_RULES_GIT_URL if remote_url is None else remote_url
@@ -902,6 +903,7 @@ def sync_rules(
         repo_path=path,
         rules_subdir=rules_subdir,
         dry_run=dry_run,
+        actor=actor,
     )
     result.adopted_commits = [
         f"{entry['rule_id']} v{entry['version']} ({entry['commit_sha']})"
@@ -950,7 +952,9 @@ def sync_rules(
 
     # Rules that no longer exist in Git are archived, never deleted, so history
     # stays intact and they can be restored if the file reappears.
-    result.archived = _record_archived_rules(seen_rule_ids, seen_rule_keys, dry_run=dry_run)
+    result.archived = _record_archived_rules(
+        seen_rule_ids, seen_rule_keys, actor=actor, dry_run=dry_run
+    )
     return result
 
 
