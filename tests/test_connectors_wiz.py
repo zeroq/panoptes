@@ -496,9 +496,10 @@ def test_exact_description_limit_is_not_truncated(router, connector, rule_versio
     assert len(description) == limit
 
 
-def test_description_limit_smaller_than_marker_is_rejected_before_http(
+def test_description_limit_smaller_than_marker_is_rejected_when_fallback_disabled(
     router, connector, rule_version
 ):
+    connector.allow_tags_only_metadata = False
     connector.max_description_length = 10
     auth = mock_auth(router)
 
@@ -506,6 +507,55 @@ def test_description_limit_smaller_than_marker_is_rejected_before_http(
         connector.deploy_rule(rule_version)
 
     assert auth.calls == []
+
+
+def test_tiny_description_limit_falls_back_to_tag_marker(router, connector, rule_version):
+    connector.max_description_length = 10
+    mock_auth(router)
+    api = mock_graphql(
+        router,
+        {
+            "data": {
+                "createCloudEventRule": {
+                    "cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"},
+                }
+            }
+        },
+    )
+
+    connector.deploy_rule(rule_version)
+
+    rule_input = sent_variables(api)["input"]
+    metadata = build_metadata(rule_version)
+    assert len(rule_input["description"]) <= 10
+    assert "[panoptes_id:" not in rule_input["description"]
+    assert rule_input["description"] == "Detects cu"
+    assert metadata.tag in rule_input["tags"]
+
+
+def test_fetch_deployed_state_reads_tag_marker_fallback(router, connector, rule_version):
+    metadata = build_metadata(rule_version)
+    mock_auth(router)
+    mock_graphql(
+        router,
+        {
+            "data": {
+                "cloudEventRule": {
+                    **RULE_NODE,
+                    "description": "Detects cu",
+                    "tags": ["runtime", metadata.tag],
+                }
+            }
+        },
+    )
+
+    state = connector.fetch_deployed_state("wiz-rule-1")
+
+    assert state.metadata == {
+        "rule_id": str(metadata.rule_id),
+        "version": metadata.version,
+        "commit_sha": metadata.commit_sha,
+    }
 
 
 def test_overlong_tag_is_rejected_before_http(router, connector):

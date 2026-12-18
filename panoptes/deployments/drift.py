@@ -57,7 +57,9 @@ def compare_remote_state(
 
     actual_description = strip_marker(remote_state.description)
     expected_description = rule.description.strip()
-    if payload.metadata.marker not in remote_state.description:
+    has_description_marker = payload.metadata.marker in remote_state.description
+    has_tag_marker = payload.metadata.tag in remote_state.tags
+    if not has_description_marker and not has_tag_marker:
         differences.append(
             DriftDifference(
                 field="metadata",
@@ -65,7 +67,7 @@ def compare_remote_state(
                 actual="missing Panoptes marker",
             )
         )
-    elif actual_description != expected_description:
+    elif has_description_marker and actual_description != expected_description:
         differences.append(
             DriftDifference(
                 field="description",

@@ -151,24 +151,32 @@ class BasePlatformConnector(ABC):
     max_tag_length: ClassVar[int | None] = None
     max_tags: ClassVar[int | None] = None
 
+    # Opt-in fallback for vendors whose description cap cannot fit the metadata
+    # marker: correlation metadata is then carried only by the marker tag.
+    allow_tags_only_metadata: ClassVar[bool] = False
+
     def _fit_payload_limits(self, payload: AnnotatedPayload) -> AnnotatedPayload:
         description = payload.description
         marker = payload.metadata.marker
+        marker_tag = payload.metadata.tag
         description_limit = self.max_description_length
         if description_limit is not None and len(description) > description_limit:
             if len(marker) > description_limit:
-                raise ConnectorMetadataError(
-                    "Panoptes metadata marker exceeds the vendor description limit "
-                    f"({len(marker)} > {description_limit})"
-                )
-            base = strip_marker(description)
-            suffix = f"\n\n{marker}" if base else marker
-            budget = max(description_limit - len(suffix), 0)
-            truncated = base[:budget].rstrip()
-            description = f"{truncated}\n\n{marker}" if truncated else marker
+                if not self.allow_tags_only_metadata or marker_tag not in payload.tags:
+                    raise ConnectorMetadataError(
+                        "Panoptes metadata marker exceeds the vendor description limit "
+                        f"({len(marker)} > {description_limit})"
+                    )
+                base = strip_marker(description)
+                description = base[:description_limit].rstrip() if description_limit > 0 else ""
+            else:
+                base = strip_marker(description)
+                suffix = f"\n\n{marker}" if base else marker
+                budget = max(description_limit - len(suffix), 0)
+                truncated = base[:budget].rstrip()
+                description = f"{truncated}\n\n{marker}" if truncated else marker
 
         tags = list(payload.tags)
-        marker_tag = payload.metadata.tag
         tag_limit = self.max_tag_length
         if tag_limit is not None:
             if len(marker_tag) > tag_limit:
@@ -208,15 +216,23 @@ class BasePlatformConnector(ABC):
 
         payload = self._fit_payload_limits(payload)
 
-        if payload.description.count("[panoptes_id:") != 1:
+        description_markers = payload.description.count("[panoptes_id:")
+        if description_markers == 0:
+            has_tag_marker = self.allow_tags_only_metadata and payload.metadata.tag in payload.tags
+            if not has_tag_marker:
+                raise ConnectorMetadataError(
+                    "Vendor payload description must contain exactly one Panoptes marker"
+                )
+        elif description_markers != 1:
             raise ConnectorMetadataError(
                 "Vendor payload description must contain exactly one Panoptes marker"
             )
-        parsed = parse_marker(payload.description)
-        if parsed != payload.metadata:
-            raise ConnectorMetadataError(
-                "Vendor payload description contains an invalid Panoptes marker"
-            )
+        else:
+            parsed = parse_marker(payload.description)
+            if parsed != payload.metadata:
+                raise ConnectorMetadataError(
+                    "Vendor payload description contains an invalid Panoptes marker"
+                )
         return payload
 
     @abstractmethod
