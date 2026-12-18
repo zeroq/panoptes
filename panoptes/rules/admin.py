@@ -1,7 +1,14 @@
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.template.response import TemplateResponse
 
 from panoptes.rules.models import Rule, RuleException, RuleStatus, RuleVersion, Tag
-from panoptes.rules.services import archive_rule, restore_rule, set_rule_status
+from panoptes.rules.services import (
+    archive_rule,
+    merge_tags,
+    prune_unused_tags,
+    restore_rule,
+    set_rule_status,
+)
 
 
 @admin.register(Tag)
@@ -9,10 +16,59 @@ class TagAdmin(admin.ModelAdmin):
     list_display = ("name", "rule_count", "created_at")
     search_fields = ("name",)
     readonly_fields = ("id", "created_at")
+    actions = ("prune_unused", "merge_tags")
 
     @admin.display(description="Rules")
     def rule_count(self, obj):
         return obj.rules.count()
+
+    @admin.action(description="Prune tags with no linked rules")
+    def prune_unused(self, request, queryset):
+        names = prune_unused_tags(actor=request.user)
+        if names:
+            self.message_user(
+                request,
+                f"Pruned {len(names)} unused tag(s): {', '.join(names)}.",
+                messages.SUCCESS,
+            )
+        else:
+            self.message_user(request, "No unused tags found.", messages.INFO)
+
+    @admin.action(description="Merge selected tags into another tag")
+    def merge_tags(self, request, queryset):
+        target_id = request.POST.get("target_tag")
+        if request.POST.get("apply") == "1" and target_id:
+            target = Tag.objects.filter(pk=target_id).first()
+            if target is None:
+                self.message_user(request, "Choose a valid target tag.", messages.ERROR)
+            else:
+                merged_sources = []
+                for source in queryset.exclude(pk=target.pk):
+                    count = merge_tags(source=source, target=target, actor=request.user)
+                    merged_sources.append(f"{source.name} ({count} rule(s))")
+                if merged_sources:
+                    self.message_user(
+                        request,
+                        f"Merged {', '.join(merged_sources)} into {target.name}.",
+                        messages.SUCCESS,
+                    )
+                else:
+                    self.message_user(
+                        request,
+                        "Select at least one tag other than the target tag to merge.",
+                        messages.WARNING,
+                    )
+            return None
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.model._meta,
+            "title": "Merge selected tags",
+            "selected_tags": queryset,
+            "all_tags": Tag.objects.order_by("name"),
+            "selected_ids": request.POST.getlist("_selected_action"),
+            "action_name": "merge_tags",
+        }
+        return TemplateResponse(request, "admin/rules/tag/merge_tags.html", context)
 
 
 @admin.register(Rule)
