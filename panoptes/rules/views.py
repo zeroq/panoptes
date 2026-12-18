@@ -13,7 +13,11 @@ from django.views.decorators.http import require_GET
 
 from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
-from panoptes.connectors import connector_supports_managed_rules
+from panoptes.connectors import (
+    ConnectorMetadataError,
+    connector_payload_fit,
+    connector_supports_managed_rules,
+)
 from panoptes.deployments.models import (
     Deployment,
     DeploymentAction,
@@ -179,6 +183,12 @@ def _detail_context(
         .order_by("-created_at")
         .first()
     )
+    payload_fit = None
+    if latest is not None:
+        try:
+            payload_fit = connector_payload_fit(rule.platform, latest)
+        except ConnectorMetadataError:
+            payload_fit = None
     return {
         "rule": rule,
         "latest_version": latest,
@@ -195,6 +205,7 @@ def _detail_context(
         "latest_deployment": latest_deployment,
         "has_deployment_targets": bool(targets),
         "supports_managed_rules": connector_supports_managed_rules(rule.platform),
+        "payload_fit": payload_fit,
         **_metric_context(rule),
         "query_language": QUERY_LANGUAGES.get(rule.platform, "plaintext"),
         "query_extension": PLATFORM_QUERY_EXTENSIONS.get(rule.platform, "query"),

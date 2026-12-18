@@ -508,6 +508,10 @@ def complete_deployment(
             "target": locked.target.name,
             "remote_id": remote_id,
             "rollback_of": str(locked.rollback_of_id or ""),
+            "description_truncated": result.description_truncated,
+            "original_description_length": result.original_description_length,
+            "dropped_tags": list(result.dropped_tags),
+            "dropped_tag_count": result.dropped_tag_count,
         },
     )
     return locked

@@ -603,3 +603,62 @@ def test_excess_tags_are_trimmed_and_marker_kept(router, connector, rule_version
     assert len(tags) == 3
     assert tags[-1] == marker_tag
     assert "a" in tags and "b" in tags
+
+
+def test_deploy_result_reports_description_truncation_and_dropped_tags(
+    router, connector, rule_version
+):
+    rule = rule_version.rule
+    rule.description = "x" * 5000
+    rule.tags = ["a", "b", "c", "d"]
+    rule.save(update_fields=["description", "tags"])
+    connector.max_description_length = 200
+    connector.max_tags = 3
+    mock_auth(router)
+    mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    result = connector.deploy_rule(rule_version)
+
+    assert result.description_truncated is True
+    assert result.original_description_length > 200
+    assert result.dropped_tags == ("c", "d")
+    assert result.dropped_tag_count == 2
+    assert "description truncated" in result.message
+    assert "2 tag(s) dropped" in result.message
+    assert result.raw["payload_fit"]["description_truncated"] is True
+    assert result.raw["payload_fit"]["dropped_tags"] == ["c", "d"]
+
+
+def test_deploy_result_reports_no_trimming_when_within_limits(router, connector, rule_version):
+    mock_auth(router)
+    mock_graphql(
+        router,
+        {"data": {"createCloudEventRule": {"cloudEventRule": {**RULE_NODE, "id": "wiz-rule-1"}}}},
+    )
+
+    result = connector.deploy_rule(rule_version)
+
+    assert result.description_truncated is False
+    assert result.original_description_length > 0
+    assert result.dropped_tags == ()
+    assert result.dropped_tag_count == 0
+    assert result.message == "Wiz Defend rule created"
+
+
+def test_preview_payload_fit_reports_tiny_description_fallback_without_http(rule_version):
+    connector_class = WizDefendConnector
+    original_limit = connector_class.max_description_length
+    connector_class.max_description_length = 10
+    try:
+        report = connector_class.preview_payload_fit(rule_version)
+    finally:
+        connector_class.max_description_length = original_limit
+
+    assert report.description_truncated is True
+    assert report.description_length == 10
+    assert report.description_limit == 10
+    assert report.tags_in_description is False
+    assert report.changed is True

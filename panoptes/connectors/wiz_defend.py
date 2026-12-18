@@ -478,7 +478,7 @@ class WizDefendConnector(BasePlatformConnector):
         enabled: bool = True,
         target: str = "production",
     ) -> DeploymentResult:
-        payload = self.annotate_rule_version(rule_version)
+        payload, fit_report = self._annotate_rule_version(rule_version)
         rule_input = self._rule_input(
             rule_version,
             description=payload.description,
@@ -510,13 +510,28 @@ class WizDefendConnector(BasePlatformConnector):
                 "Wiz did not return a deployed rule id",
                 details=result,
             )
+        message = f"Wiz Defend rule {status}"
+        if fit_report.changed:
+            notices = []
+            if fit_report.description_truncated:
+                notices.append(
+                    "description truncated from "
+                    f"{fit_report.original_description_length} to "
+                    f"{fit_report.description_length} characters"
+                )
+            if fit_report.dropped_tag_count:
+                notices.append(f"{fit_report.dropped_tag_count} tag(s) dropped")
+            message = f"{message} ({'; '.join(notices)})"
         return DeploymentResult(
             success=True,
             platform=str(self.platform),
             remote_id=deployed_id,
             status=status,
-            message=f"Wiz Defend rule {status}",
-            raw={"target": target, "rule": node},
+            message=message,
+            raw={"target": target, "rule": node, "payload_fit": fit_report.as_dict()},
+            description_truncated=fit_report.description_truncated,
+            original_description_length=fit_report.original_description_length,
+            dropped_tags=fit_report.dropped_tags,
         )
 
     def set_rule_status(

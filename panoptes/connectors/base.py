@@ -100,6 +100,39 @@ class ValidationResult:
 
 
 @dataclass(frozen=True)
+class PayloadFitReport:
+    """How vendor payload caps changed an authored rule before pushing it."""
+
+    description_truncated: bool = False
+    original_description_length: int = 0
+    description_length: int = 0
+    description_limit: int | None = None
+    dropped_tags: tuple[str, ...] = ()
+    tags_limit: int | None = None
+    tags_in_description: bool = True
+
+    @property
+    def dropped_tag_count(self) -> int:
+        return len(self.dropped_tags)
+
+    @property
+    def changed(self) -> bool:
+        return self.description_truncated or bool(self.dropped_tags)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "description_truncated": self.description_truncated,
+            "original_description_length": self.original_description_length,
+            "description_length": self.description_length,
+            "description_limit": self.description_limit,
+            "dropped_tags": list(self.dropped_tags),
+            "dropped_tag_count": self.dropped_tag_count,
+            "tags_limit": self.tags_limit,
+            "tags_in_description": self.tags_in_description,
+        }
+
+
+@dataclass(frozen=True)
 class DeploymentResult:
     success: bool
     platform: str
@@ -107,6 +140,13 @@ class DeploymentResult:
     status: str = ""
     message: str = ""
     raw: Mapping[str, Any] = field(default_factory=dict)
+    description_truncated: bool = False
+    original_description_length: int = 0
+    dropped_tags: tuple[str, ...] = ()
+
+    @property
+    def dropped_tag_count(self) -> int:
+        return len(self.dropped_tags)
 
 
 @dataclass(frozen=True)
@@ -155,14 +195,26 @@ class BasePlatformConnector(ABC):
     # marker: correlation metadata is then carried only by the marker tag.
     allow_tags_only_metadata: ClassVar[bool] = False
 
-    def _fit_payload_limits(self, payload: AnnotatedPayload) -> AnnotatedPayload:
+    @classmethod
+    def _fit_payload_limits_for(
+        cls,
+        payload: AnnotatedPayload,
+        *,
+        allow_tags_only_metadata: bool,
+        max_description_length: int | None,
+        max_tag_length: int | None,
+        max_tags: int | None,
+    ) -> tuple[AnnotatedPayload, PayloadFitReport]:
         description = payload.description
+        original_description_length = len(description)
         marker = payload.metadata.marker
         marker_tag = payload.metadata.tag
-        description_limit = self.max_description_length
+        description_limit = max_description_length
+        description_truncated = False
         if description_limit is not None and len(description) > description_limit:
+            description_truncated = True
             if len(marker) > description_limit:
-                if not self.allow_tags_only_metadata or marker_tag not in payload.tags:
+                if not allow_tags_only_metadata or marker_tag not in payload.tags:
                     raise ConnectorMetadataError(
                         "Panoptes metadata marker exceeds the vendor description limit "
                         f"({len(marker)} > {description_limit})"
@@ -177,7 +229,7 @@ class BasePlatformConnector(ABC):
                 description = f"{truncated}\n\n{marker}" if truncated else marker
 
         tags = list(payload.tags)
-        tag_limit = self.max_tag_length
+        tag_limit = max_tag_length
         if tag_limit is not None:
             if len(marker_tag) > tag_limit:
                 raise ConnectorMetadataError(
@@ -190,19 +242,64 @@ class BasePlatformConnector(ABC):
                     "Vendor tag limit exceeded: " + ", ".join(sorted(set(too_long))[:5])
                 )
 
-        tag_count = self.max_tags
+        dropped_tags: list[str] = []
+        tag_count = max_tags
         if tag_count is not None and len(tags) > tag_count:
-            others = [tag for tag in tags if tag != marker_tag][: max(tag_count - 1, 0)]
-            tags = [*others, marker_tag]
+            non_marker = [tag for tag in tags if tag != marker_tag]
+            kept = non_marker[: max(tag_count - 1, 0)]
+            dropped_tags = non_marker[len(kept) :]
+            tags = [*kept, marker_tag]
 
-        return replace(payload, description=description, tags=tuple(tags))
+        report = PayloadFitReport(
+            description_truncated=description_truncated,
+            original_description_length=original_description_length,
+            description_length=len(description),
+            description_limit=description_limit,
+            dropped_tags=tuple(dropped_tags),
+            tags_limit=tag_count,
+            tags_in_description=marker in description,
+        )
+        return replace(payload, description=description, tags=tuple(tags)), report
 
-    def annotate_rule_version(
+    def _fit_payload_limits(
+        self, payload: AnnotatedPayload
+    ) -> tuple[AnnotatedPayload, PayloadFitReport]:
+        return self._fit_payload_limits_for(
+            payload,
+            allow_tags_only_metadata=self.allow_tags_only_metadata,
+            max_description_length=self.max_description_length,
+            max_tag_length=self.max_tag_length,
+            max_tags=self.max_tags,
+        )
+
+    @classmethod
+    def preview_payload_fit(cls, rule_version: RuleVersion) -> PayloadFitReport:
+        """Report what vendor caps would trim without making a vendor call."""
+        rule = rule_version.rule
+        try:
+            payload = annotate_payload(
+                rule_version=rule_version,
+                description=rule.description,
+                tags=rule.tags or (),
+                include_tags=True,
+            )
+        except MetadataError as exc:
+            raise ConnectorMetadataError(str(exc)) from exc
+        _, report = cls._fit_payload_limits_for(
+            payload,
+            allow_tags_only_metadata=cls.allow_tags_only_metadata,
+            max_description_length=cls.max_description_length,
+            max_tag_length=cls.max_tag_length,
+            max_tags=cls.max_tags,
+        )
+        return report
+
+    def _annotate_rule_version(
         self,
         rule_version: RuleVersion,
         *,
         include_tags: bool = True,
-    ) -> AnnotatedPayload:
+    ) -> tuple[AnnotatedPayload, PayloadFitReport]:
         rule = rule_version.rule
         try:
             payload = annotate_payload(
@@ -214,7 +311,7 @@ class BasePlatformConnector(ABC):
         except MetadataError as exc:
             raise ConnectorMetadataError(str(exc)) from exc
 
-        payload = self._fit_payload_limits(payload)
+        payload, fit_report = self._fit_payload_limits(payload)
 
         description_markers = payload.description.count("[panoptes_id:")
         if description_markers == 0:
@@ -233,6 +330,15 @@ class BasePlatformConnector(ABC):
                 raise ConnectorMetadataError(
                     "Vendor payload description contains an invalid Panoptes marker"
                 )
+        return payload, fit_report
+
+    def annotate_rule_version(
+        self,
+        rule_version: RuleVersion,
+        *,
+        include_tags: bool = True,
+    ) -> AnnotatedPayload:
+        payload, _ = self._annotate_rule_version(rule_version, include_tags=include_tags)
         return payload
 
     @abstractmethod
@@ -329,6 +435,14 @@ def available_connectors() -> tuple[str, ...]:
 def connector_supports_managed_rules(platform: str) -> bool:
     connector_class = _CONNECTOR_REGISTRY.get(str(platform))
     return bool(connector_class and connector_class.supports_managed_rules)
+
+
+def connector_payload_fit(platform: str, rule_version: RuleVersion) -> PayloadFitReport | None:
+    """Preview payload trimming for a registered connector without network access."""
+    connector_class = _CONNECTOR_REGISTRY.get(str(platform))
+    if connector_class is None:
+        return None
+    return connector_class.preview_payload_fit(rule_version)
 
 
 def get_connector(platform: str, **kwargs) -> BasePlatformConnector:

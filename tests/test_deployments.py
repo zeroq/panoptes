@@ -769,3 +769,80 @@ def test_deploy_service_allows_non_archived_rule(rule, version, target, engineer
 
     assert deployment.status == DeploymentStatus.PENDING
     assert Deployment.objects.filter(rule=rule, target=target).count() == 1
+
+
+def test_deploy_task_audits_payload_trimming(rule, version, target, engineer_user, monkeypatch):
+    class TrimmingConnector(FakeConnector):
+        def deploy_rule(self, rule_version, **kwargs):
+            return DeploymentResult(
+                success=True,
+                platform=str(Platform.WIZ_DEFEND),
+                remote_id="remote-1",
+                status="updated",
+                message="deployed (description truncated; 2 tag(s) dropped)",
+                description_truncated=True,
+                original_description_length=5000,
+                dropped_tags=("c", "d"),
+            )
+
+    connector = TrimmingConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deployment = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    deploy_rule_deployment.run(str(deployment.pk))
+
+    audit = AuditLog.objects.get(action="deployment.succeeded", target_id=str(deployment.pk))
+    assert audit.metadata["description_truncated"] is True
+    assert audit.metadata["original_description_length"] == 5000
+    assert audit.metadata["dropped_tags"] == ["c", "d"]
+    assert audit.metadata["dropped_tag_count"] == 2
+
+
+def test_rule_detail_warns_when_payload_limits_will_trim(target, engineer_user, client):
+    rule = create_rule(
+        name="Long Wiz rule",
+        platform=Platform.WIZ_DEFEND,
+        severity=Severity.HIGH,
+        description="x" * 2000,
+        tags=[f"tag-{index:02d}" for index in range(52)],
+        created_by=engineer_user,
+    )
+    create_rule_version(
+        rule=rule,
+        body="process.name = 'curl'",
+        commit_sha=SHA,
+    )
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    content = " ".join(response.content.decode().split())
+    fit = response.context["payload_fit"]
+    assert response.status_code == 200
+    assert fit.changed is True
+    assert fit.description_truncated is True
+    assert fit.description_length <= 1024
+    assert "Payload limits will trim the pushed rule" in content
+    assert (
+        f"Description will be truncated from {fit.original_description_length} "
+        f"to {fit.description_length} characters (limit 1024)."
+    ) in content
+    assert "3 tags will be dropped (limit 50): tag-49, tag-50, tag-51" in content
+
+
+def test_rule_detail_hides_payload_warning_within_limits(
+    rule, version, target, engineer_user, client
+):
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert response.context["payload_fit"].changed is False
+    assert "Payload limits will trim the pushed rule" not in content

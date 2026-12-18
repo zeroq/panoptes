@@ -15,6 +15,37 @@
     {% endif %}
   </div>
 
+  {% if can_publish and payload_fit and payload_fit.changed %}
+    <div class="border-b border-slate-800 p-4" role="status">
+      <div class="flex items-start gap-2 rounded-md border border-amber-700/60 bg-amber-950/40 p-3 text-xs text-amber-200">
+        <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
+        <div>
+          <p class="font-medium">Payload limits will trim the pushed rule</p>
+          <ul class="mt-1 list-disc space-y-1 pl-4 text-amber-100/90">
+            {% if payload_fit.description_truncated %}
+              <li>
+                Description will be truncated from
+                {{ payload_fit.original_description_length }} to
+                {{ payload_fit.description_length }} characters
+                (limit {{ payload_fit.description_limit }}).
+              </li>
+            {% endif %}
+            {% if payload_fit.dropped_tag_count %}
+              <li>
+                {{ payload_fit.dropped_tag_count }} tag{{ payload_fit.dropped_tag_count|pluralize }}
+                will be dropped (limit {{ payload_fit.tags_limit }}):
+                {{ payload_fit.dropped_tags|join:", " }}
+              </li>
+            {% endif %}
+            {% if not payload_fit.tags_in_description %}
+              <li>Correlation metadata will be carried only by the marker tag.</li>
+            {% endif %}
+          </ul>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+
   {% if latest_deployment and not latest_deployment.is_terminal %}
     <div class="border-b border-slate-800 p-4">
       {% include "deployments/_progress.html" with deployment=latest_deployment %}
