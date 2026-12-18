@@ -29,7 +29,7 @@ from panoptes.connectors.wiz_contract import (
     ContractReport,
     verify_wiz_defend_schema,
 )
-from panoptes.rules.metadata import parse_marker
+from panoptes.rules.metadata import parse_marker, parse_tag
 from panoptes.rules.models import Platform, RuleVersion
 
 SEVERITY_MAP = {
@@ -202,6 +202,7 @@ def _normalize_scope_exclusions(values: Any) -> tuple[str, ...]:
 class WizDefendConnector(BasePlatformConnector):
     platform = Platform.WIZ_DEFEND
     supports_managed_rules = True
+    allow_tags_only_metadata = True
     max_description_length = MAX_DESCRIPTION_LENGTH
     max_tag_length = MAX_TAG_LENGTH
     max_tags = MAX_TAGS
@@ -585,7 +586,13 @@ class WizDefendConnector(BasePlatformConnector):
         )
         node = self._node(data, "cloudEventRule")
         description = str(node.get("description") or "")
+        tags = tuple(str(tag) for tag in (node.get("tags") or ()))
         marker = parse_marker(description)
+        if marker is None:
+            for tag in tags:
+                marker = parse_tag(tag)
+                if marker is not None:
+                    break
         metadata = {}
         if marker is not None:
             metadata = {
@@ -602,7 +609,7 @@ class WizDefendConnector(BasePlatformConnector):
             status="enabled" if node.get("enabled") else "disabled",
             description=description,
             body=str(node.get("query") or ""),
-            tags=tuple(str(tag) for tag in (node.get("tags") or ())),
+            tags=tags,
             metadata=metadata,
             raw=node,
             kind=_rule_kind(node),

@@ -311,6 +311,20 @@ def test_compare_remote_state_reports_fields(version):
     }
 
 
+def test_compare_remote_state_accepts_tag_marker_fallback(version):
+    remote = matching_remote(version)
+    remote = RemoteRuleState(
+        **{
+            **remote.__dict__,
+            "description": "Detects cu",
+        }
+    )
+
+    report = compare_remote_state(version, remote, expected_enabled=True)
+
+    assert report.detected is False
+
+
 def test_drift_check_detects_drift(rule, version, target, engineer_user, monkeypatch):
     connector = FakeConnector(matching_remote(version))
     patch_connector(monkeypatch, connector)

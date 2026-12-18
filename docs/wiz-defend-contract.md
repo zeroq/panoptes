@@ -77,6 +77,13 @@ Every outbound description/tag contains the Panoptes marker built by
 These are conservative Panoptes-side caps pending tenant-specific confirmation.
 The contract verifier checks schema names/fields, not length limits.
 
+If a vendor's description cap is smaller than the metadata marker, connectors
+can opt in with `allow_tags_only_metadata` (Wiz Defend sets this): the
+description is truncated without the marker and correlation metadata is carried
+only by the `panoptes:<rule>:v<semver>:<sha>` tag. `fetch_deployed_state` and
+drift comparison fall back to parsing that tag marker when the description
+marker is absent. Other connectors keep the strict rejection by default.
+
 ## Managed rule overrides
 
 Built-in Wiz rules can be governed without a Panoptes-authored query:
