@@ -5,6 +5,7 @@ import re
 import time
 
 from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Count
 
 from panoptes.accounts.audit import record_audit
 from panoptes.accounts.models import AuditLog
@@ -14,6 +15,7 @@ from panoptes.rules.models import (
     RuleStatus,
     RuleVersion,
     Severity,
+    Tag,
     VersionBump,
 )
 from panoptes.rules.tags import normalize_tags
@@ -289,3 +291,64 @@ def restore_rule(*, rule: Rule, actor=None, status: str | None = None) -> Rule:
         },
     )
     return rule
+
+
+@transaction.atomic
+def prune_unused_tags(*, actor=None, dry_run: bool = False) -> list[str]:
+    """Delete `Tag` rows with no linked rules; audit the removed names."""
+    unused = list(
+        Tag.objects.select_for_update()
+        .annotate(rule_total=Count("rules", distinct=True))
+        .filter(rule_total=0)
+        .order_by("name")
+    )
+    names = [tag.name for tag in unused]
+    if dry_run or not unused:
+        return names
+    Tag.objects.filter(pk__in=[tag.pk for tag in unused]).delete()
+    record_audit(
+        actor,
+        "tag.prune",
+        target_type="rules.tag",
+        target_id="",
+        metadata={"tags": names, "count": len(names)},
+    )
+    return names
+
+
+@transaction.atomic
+def merge_tags(*, source: Tag, target: Tag, actor=None) -> int:
+    """Relink rules from `source` to `target`, then delete the source tag."""
+    if source.pk == target.pk:
+        raise ValueError("Cannot merge a tag into itself")
+    source = Tag.objects.select_for_update().get(pk=source.pk)
+    target = Tag.objects.select_for_update().get(pk=target.pk)
+    source_name = source.name
+    target_name = target.name
+    merged = 0
+    for rule in Rule.objects.prefetch_related("tag_links").all():
+        tags = list(rule.tags or [])
+        has_source = source_name in tags
+        is_linked = any(tag.pk == source.pk for tag in rule.tag_links.all())
+        if not has_source and not is_linked:
+            continue
+        if has_source:
+            rule.tags = [target_name if tag == source_name else tag for tag in tags]
+        else:
+            rule.tags = tags
+        rule.save(update_fields=["tags", "updated_at"])
+        merged += 1
+    source_pk = source.pk
+    source.delete()
+    record_audit(
+        actor,
+        "tag.merge",
+        target_type="rules.tag",
+        target_id=str(source_pk),
+        metadata={
+            "source": source_name,
+            "target": target_name,
+            "merged_rule_count": merged,
+        },
+    )
+    return merged
