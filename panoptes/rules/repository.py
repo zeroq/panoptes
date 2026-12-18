@@ -468,11 +468,13 @@ def _apply_spec(
         # A DB archive wins over the status in rule.yaml. Only a rule that Git
         # sync archived because its file had disappeared may be restored when
         # that file reappears; manual archives are preserved and reported.
+        # Restore to the pre-archive status recorded by restore_rule rather
+        # than the potentially stale or omitted status in rule.yaml.
         if not _archived_by_git_sync(rule):
             return "skipped_archived_status"
         restored = True
         if not dry_run:
-            restore_rule(rule=rule, status=spec.status, actor=author)
+            restore_rule(rule=rule, actor=author)
 
     changed = _update_rule_fields(rule, spec, owner, dry_run=dry_run)
     status_changed = restored

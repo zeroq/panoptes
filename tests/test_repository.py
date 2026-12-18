@@ -566,6 +566,54 @@ def test_sync_restores_rule_when_file_reappears(rules_repo):
     assert not AuditLog.objects.filter(action="rule.status_change", target_id=str(rule.pk)).exists()
 
 
+def test_sync_restore_preserves_pre_archive_status(rules_repo, engineer_user):
+    metadata_path = write_rule(rules_repo, severity="critical")
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(name="Suspicious Login")
+    rule.status = RuleStatus.PUBLISHED
+    rule.save(update_fields=["status"])
+
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+    sync_rules(repo_path=rules_repo, pull=False)
+    assert Rule.objects.get(pk=rule.pk).status == RuleStatus.ARCHIVED
+
+    # The reappearing rule.yaml has no status (so sync sees draft), but the
+    # pre-archive published status must be restored instead of demoting it.
+    write_rule(rules_repo)
+    _commit(rules_repo, "restore file")
+
+    result = sync_rules(repo_path=rules_repo, pull=False)
+
+    rule.refresh_from_db()
+    assert rule.status == RuleStatus.PUBLISHED
+    assert result.updated == [str(metadata_path)]
+    restore = AuditLog.objects.get(action="rule.restore", target_id=str(rule.pk))
+    assert restore.metadata["status"] == RuleStatus.PUBLISHED.value
+    assert not AuditLog.objects.filter(action="rule.status_change", target_id=str(rule.pk)).exists()
+
+
+def test_sync_restore_skips_when_dry_run(rules_repo):
+    metadata_path = write_rule(rules_repo)
+    _commit(rules_repo)
+    sync_rules(repo_path=rules_repo, pull=False)
+    rule = Rule.objects.get(name="Suspicious Login")
+
+    metadata_path.unlink()
+    (metadata_path.parent / "query.cql").unlink()
+    _commit(rules_repo, "delete rule")
+    sync_rules(repo_path=rules_repo, pull=False)
+
+    write_rule(rules_repo)
+    _commit(rules_repo, "restore file")
+    dry_run = sync_rules(repo_path=rules_repo, pull=False, dry_run=True)
+
+    assert dry_run.updated == [str(metadata_path)]
+    assert Rule.objects.get(pk=rule.pk).status == RuleStatus.ARCHIVED
+
+
 def test_sync_does_not_unarchive_rule_archived_while_still_in_git(rules_repo, engineer_user):
     metadata_path = write_rule(rules_repo)
     _commit(rules_repo)
