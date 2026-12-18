@@ -131,7 +131,15 @@ Built-in Wiz rules can be governed without a Panoptes-authored query:
    ```
 
    It exits non-zero and lists every missing operation, input type/field, output
-   field, or severity enum value.
+   field, or severity enum value. Every run persists an immutable
+   `ConnectorContractCheck` (pass/fail, issues, error) and writes an audit entry.
+
+   Celery beat also runs the read-only check weekly through
+   `panoptes.deployments.tasks.verify_wiz_contract`; the dashboard surfaces the
+   latest result and lists drift issues. Set
+   `PANOPTES_CONTRACT_ALERT_EMAILS` (comma-separated) and/or
+   `PANOPTES_CONTRACT_ALERT_WEBHOOK_URL` to receive an alert when drift is
+   detected. Alert delivery failures are logged without failing the check.
 
 3. Run the opt-in live pytest suite:
 

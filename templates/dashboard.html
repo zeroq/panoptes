@@ -25,6 +25,39 @@
       </a>
     </div>
 
+    {% if dashboard.contract and not dashboard.contract.ok %}
+      <section
+        class="rounded-lg border border-red-700/60 bg-red-950/50 p-4 text-sm text-red-200"
+        role="alert"
+        aria-labelledby="contract-drift-heading"
+      >
+        <h2 id="contract-drift-heading" class="flex items-center gap-2 font-medium text-red-200">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          {{ dashboard.contract.platform_name }} GraphQL contract drift detected
+        </h2>
+        <p class="mt-1 text-xs text-red-300/80">
+          Last checked {{ dashboard.contract.checked_at_display }}.
+          {% if dashboard.contract.error %}{{ dashboard.contract.error }}{% endif %}
+        </p>
+        {% if dashboard.contract.issues %}
+          <ul class="mt-2 list-inside list-disc space-y-1 font-mono text-xs text-red-200">
+            {% for issue in dashboard.contract.issues %}
+              <li>{{ issue }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+      </section>
+    {% elif dashboard.contract %}
+      <section
+        class="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-700/50 bg-emerald-950/40 px-4 py-3 text-xs text-emerald-200"
+        role="status"
+      >
+        <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+        {{ dashboard.contract.platform_name }} GraphQL contract verified
+        <span class="text-emerald-300/70">{{ dashboard.contract.checked_at_display }}</span>
+      </section>
+    {% endif %}
+
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <a
         href="{{ dashboard.kpis.active_url }}"

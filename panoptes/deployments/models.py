@@ -216,3 +216,28 @@ class Deployment(models.Model):
             DeploymentStatus.FAILED,
             DeploymentStatus.DISABLED,
         }
+
+
+class ConnectorContractCheck(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    platform = models.CharField(max_length=32, choices=Platform.choices)
+    ok = models.BooleanField(default=False)
+    issues = models.JSONField(default=list, blank=True)
+    error = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["platform", "-created_at"])]
+
+    def __str__(self) -> str:
+        state = "ok" if self.ok else "drift"
+        return f"{self.get_platform_display()} contract {state} at {self.created_at:%Y-%m-%d %H:%M}"
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValueError("Connector contract checks are immutable")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("Connector contract checks cannot be deleted")

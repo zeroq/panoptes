@@ -9,7 +9,12 @@ from django.db.models.functions import TruncWeek
 from django.urls import reverse
 from django.utils import timezone
 
-from panoptes.deployments.models import DeploymentState, DeploymentTarget, TargetEnvironment
+from panoptes.deployments.models import (
+    ConnectorContractCheck,
+    DeploymentState,
+    DeploymentTarget,
+    TargetEnvironment,
+)
 from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, Severity, Tag
 
 PUBLISHING_WEEKS = 12
@@ -243,9 +248,24 @@ def build_dashboard_data() -> dict:
         "archived_url": _catalog_url(status=RuleStatus.ARCHIVED),
     }
 
+    # Query 7: latest connector schema contract check (surfaced as an alert when drifted).
+    contract_check = ConnectorContractCheck.objects.order_by("-created_at").first()
+    contract = None
+    if contract_check is not None:
+        contract = {
+            "platform": contract_check.platform,
+            "platform_name": contract_check.get_platform_display(),
+            "ok": contract_check.ok,
+            "issues": list(contract_check.issues),
+            "error": contract_check.error,
+            "checked_at": contract_check.created_at.isoformat(),
+            "checked_at_display": contract_check.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+        }
+
     return {
         "empty": total_rules == 0,
         "kpis": kpis,
+        "contract": contract,
         "platforms": platform_rows,
         "statuses": [{"key": key, "label": label} for key, label in status_choices],
         "severity_rows": severity_rows,
