@@ -13,8 +13,12 @@ vendor environments, and reports how well they perform in production.
   in an external Git repository and are imported with `panoptes_sync_git`.
 - **Immutable history.** Publishing creates a semantic version (`0.1.0`, `0.1.1`, …)
   plus a Git commit. Versions are never edited or deleted; changes create new versions.
+  Git sync adopts unindexed commits when possible and surfaces remaining orphaned
+  commits in the rule history/diff UI.
 - **Deployment control plane.** Targets map a platform to one vendor environment.
-  Deploy, rollback, and drift checks run asynchronously; every action is recorded.
+  Deploy, rollback, and drift checks run asynchronously; transient vendor failures
+  retry with bounded exponential backoff (`Retry-After` is honored) and every retry
+  is audited.
 - **Vendor-neutral connectors.** Adapters implement a shared interface
   (`validate_rule`, `deploy_rule`, `set_rule_status`, `fetch_deployed_state`,
   `fetch_efficiency_metrics`). The first adapter targets Wiz Defend.
