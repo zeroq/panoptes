@@ -14,7 +14,11 @@ from panoptes.rules.models import (
     Severity,
     Tag,
 )
-from panoptes.rules.repository import publish_rule_version, update_rule_metadata
+from panoptes.rules.repository import (
+    commit_rule_snapshot,
+    publish_rule_version,
+    update_rule_metadata,
+)
 from panoptes.rules.services import (
     VERSION_RETRY_ATTEMPTS,
     ArchivedRuleError,
@@ -722,3 +726,48 @@ def test_catalog_search_matches_tags(rule, engineer_user, client):
     response = client.get(reverse("rules:list"), {"q": "lateral"})
 
     assert b"Suspicious Login" in response.content
+
+
+@pytest.mark.django_db
+def test_rule_detail_and_diff_surface_orphaned_commit(rule, engineer_user, client, rule_repo):
+    publish_rule_version(
+        rule=rule,
+        body="event_simpleName=UserLogonFailed",
+        repo_path=rule_repo,
+    )
+    orphan_sha = commit_rule_snapshot(
+        rule=rule,
+        semver="0.2.0",
+        body="event_simpleName=UserLogonFailed AND x=1",
+        change_summary="Orphaned tune",
+        repo_path=rule_repo,
+    )
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert "Orphaned commits" in content
+    assert orphan_sha[:12] in content
+    assert "v0.2.0" in content
+    assert "Commit is not indexed as a rule version" in content
+    assert reverse("rules:orphan", args=[rule.pk, orphan_sha]) in content
+
+    orphan_response = client.get(reverse("rules:orphan", args=[rule.pk, orphan_sha]))
+
+    assert orphan_response.status_code == 200
+    orphan_content = orphan_response.content.decode()
+    assert "Orphaned commit" in orphan_content
+    assert "Commit is not indexed as a rule version" in orphan_content
+    assert "x=1" in orphan_content
+    assert "v0.1.0" in orphan_content
+
+
+@pytest.mark.django_db
+def test_orphan_diff_unknown_sha_is_404(rule, engineer_user, client, rule_repo):
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:orphan", args=[rule.pk, "deadbeef"]))
+
+    assert response.status_code == 404

@@ -15,4 +15,5 @@ urlpatterns = [
     path("<uuid:pk>/archive/", views.rule_archive, name="archive"),
     path("<uuid:pk>/restore/", views.rule_restore, name="restore"),
     path("<uuid:pk>/versions/<str:version>/", views.rule_version_detail, name="version"),
+    path("<uuid:pk>/orphans/<str:sha>/", views.rule_orphan_detail, name="orphan"),
 ]

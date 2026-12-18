@@ -38,6 +38,8 @@ from panoptes.rules.forms import (
 from panoptes.rules.models import Platform, Rule, RuleStatus, RuleVersion, Tag, VersionBump
 from panoptes.rules.repository import (
     PLATFORM_QUERY_EXTENSIONS,
+    get_orphaned_commit,
+    orphaned_commits_for_rule,
     publish_rule_version,
     update_rule_metadata,
 )
@@ -195,10 +197,16 @@ def _detail_context(
             payload_fit = connector_payload_fit(rule.platform, latest)
         except ConnectorMetadataError:
             payload_fit = None
+    try:
+        orphan_commits = orphaned_commits_for_rule(rule)
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not inspect rule Git history", exc_info=True)
+        orphan_commits = []
     return {
         "rule": rule,
         "latest_version": latest,
         "versions": versions,
+        "orphan_commits": orphan_commits,
         "draft_body": draft_body,
         "publish_form": publish_form,
         "metadata_form": metadata_form,
@@ -462,6 +470,45 @@ def rule_version_detail(request, pk, version):
             "rule": rule,
             "version": selected,
             "previous_version": previous,
+            "diff": diff,
+            "query_extension": PLATFORM_QUERY_EXTENSIONS.get(rule.platform, "query"),
+        },
+    )
+
+
+@login_required
+def rule_orphan_detail(request, pk, sha):
+    rule = _get_rule(pk)
+    commit = get_orphaned_commit(rule, sha)
+    if commit is None:
+        raise Http404("Orphaned commit not found")
+    versions = list(rule.versions.all())
+    indexed_same = next((version for version in versions if version.semver == commit.version), None)
+    if indexed_same is not None:
+        baseline = indexed_same
+    else:
+        major, minor, patch = parse_semver(commit.version)
+        baseline = next(
+            (
+                version
+                for version in versions
+                if (version.major, version.minor, version.patch) < (major, minor, patch)
+            ),
+            None,
+        )
+    diff = build_diff(
+        baseline.body if baseline else "",
+        commit.body,
+        old_label=f"v{baseline.semver}" if baseline else "Empty",
+        new_label=f"v{commit.version} (orphaned commit {commit.short_sha})",
+    )
+    return render(
+        request,
+        "rules/orphan_detail.html",
+        {
+            "rule": rule,
+            "commit": commit,
+            "baseline_version": baseline,
             "diff": diff,
             "query_extension": PLATFORM_QUERY_EXTENSIONS.get(rule.platform, "query"),
         },
