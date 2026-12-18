@@ -14,6 +14,7 @@ from panoptes.connectors.base import (
     ValidationMessage,
     ValidationResult,
     available_connectors,
+    connector_supports_managed_rules,
     get_connector,
     register_connector,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "WizDefendConfig",
     "WizDefendConnector",
     "available_connectors",
+    "connector_supports_managed_rules",
     "get_connector",
     "register_connector",
     "verify_wiz_defend_schema",

@@ -46,6 +46,12 @@
                 </span>
                 {% if row.state %}
                   {% include "deployments/_status_badge.html" with status=row.state.status %}
+                  {% if row.state.remote_kind == "managed" %}
+                    <span class="inline-flex items-center gap-1 rounded border border-cyan-800/60 bg-cyan-950/60 px-2 py-1 text-xs text-cyan-300">
+                      <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                      MANAGED
+                    </span>
+                  {% endif %}
                 {% else %}
                   <span class="inline-flex items-center gap-2 rounded border border-slate-700 bg-slate-800/60 px-2 py-1 text-xs text-slate-400">
                     <i class="fa-solid fa-circle-minus" aria-hidden="true"></i>
@@ -60,6 +66,13 @@
                   {% if row.state.last_deployed_at %}
                     · deployed {{ row.state.last_deployed_at|date:"Y-m-d H:i" }}
                   {% endif %}
+                {% elif row.state and row.state.remote_kind == "managed" %}
+                  Managed rule override
+                  {% if row.state.last_deployed_at %}
+                    · updated {{ row.state.last_deployed_at|date:"Y-m-d H:i" }}
+                  {% endif %}
+                {% elif row.state %}
+                  No deployment completed yet.
                 {% else %}
                   No deployment state yet.
                 {% endif %}
@@ -81,6 +94,44 @@
               </p>
             {% endif %}
           </div>
+
+          {% if row.state and row.state.remote_kind == "managed" %}
+            <dl class="grid gap-3 rounded-md border border-slate-700 bg-slate-950/40 p-3 text-xs sm:grid-cols-3">
+              <div>
+                <dt class="text-slate-500">Override state</dt>
+                <dd class="mt-1 flex items-center gap-2 text-slate-200">
+                  {% if row.state.desired_enabled %}
+                    <i class="fa-solid fa-circle-check text-emerald-300" aria-hidden="true"></i>
+                    Enabled
+                  {% else %}
+                    <i class="fa-solid fa-ban text-slate-400" aria-hidden="true"></i>
+                    Disabled
+                  {% endif %}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-slate-500">Generate issue</dt>
+                <dd class="mt-1 flex items-center gap-2 text-slate-200">
+                  {% if row.state.desired_generate_issue == False %}
+                    <i class="fa-solid fa-ban text-slate-400" aria-hidden="true"></i>
+                    Off
+                  {% elif row.state.desired_generate_issue %}
+                    <i class="fa-solid fa-circle-check text-emerald-300" aria-hidden="true"></i>
+                    On
+                  {% else %}
+                    <i class="fa-solid fa-circle-minus text-slate-400" aria-hidden="true"></i>
+                    Not set
+                  {% endif %}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-slate-500">Scope exclusions</dt>
+                <dd class="mt-1 break-all font-mono text-slate-300">
+                  {{ row.state.desired_scope_exclusions|join:", "|default:"None" }}
+                </dd>
+              </div>
+            </dl>
+          {% endif %}
 
           {% if row.state and row.state.drift_detected %}
             <div class="rounded-md border border-amber-700/60 bg-amber-950/40 p-3">
@@ -109,24 +160,26 @@
           {% if row.state.status != "running" and row.state.status != "pending" %}
             <div class="flex flex-wrap items-end gap-2">
               {% if can_publish and latest_version %}
-                <form
-                  method="post"
-                  action="{% url 'deployments:deploy' rule.pk %}"
-                  {% if row.target.is_production %}
-                    data-confirm="Deploy v{{ latest_version.semver }} to LIVE target {{ row.target.name }}?"
-                  {% endif %}
-                >
-                  {% csrf_token %}
-                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
-                  <input type="hidden" name="version_id" value="{{ latest_version.pk }}" />
-                  <button
-                    type="submit"
-                    class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                {% if not row.state or row.state.remote_kind != "managed" %}
+                  <form
+                    method="post"
+                    action="{% url 'deployments:deploy' rule.pk %}"
+                    {% if row.target.is_production %}
+                      data-confirm="Deploy v{{ latest_version.semver }} to LIVE target {{ row.target.name }}?"
+                    {% endif %}
                   >
-                    <i class="fa-solid fa-rocket" aria-hidden="true"></i>
-                    Deploy v{{ latest_version.semver }}
-                  </button>
-                </form>
+                    {% csrf_token %}
+                    <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                    <input type="hidden" name="version_id" value="{{ latest_version.pk }}" />
+                    <button
+                      type="submit"
+                      class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    >
+                      <i class="fa-solid fa-rocket" aria-hidden="true"></i>
+                      Deploy v{{ latest_version.semver }}
+                    </button>
+                  </form>
+                {% endif %}
               {% endif %}
 
               {% if can_publish and row.state.remote_id %}
@@ -143,7 +196,41 @@
                 </form>
               {% endif %}
 
-              {% if can_publish and row.state.drift_detected and row.state.current_version_id %}
+              {% if can_publish and supports_managed_rules %}
+                {% if not row.state or row.state.remote_kind == "managed" %}
+                  <button
+                    type="button"
+                    data-managed-override-open="managed-override-{{ row.target.pk }}"
+                    class="inline-flex items-center gap-2 rounded-md border border-cyan-800/60 bg-cyan-950/60 px-3 py-2 text-sm text-cyan-200 hover:bg-cyan-900/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                  >
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    {% if row.state.remote_kind == "managed" %}
+                      Edit managed override
+                    {% else %}
+                      Bind managed override
+                    {% endif %}
+                  </button>
+                {% endif %}
+                {% if row.state.remote_kind == "managed" and row.managed_can_rollback %}
+                  <form
+                    method="post"
+                    action="{% url 'deployments:managed_rollback' rule.pk %}"
+                    data-confirm="Roll back the managed override for {{ rule.name }} on {{ row.target.name }} to its previous values?{% if row.target.is_production %} This is a LIVE production target.{% endif %}"
+                  >
+                    {% csrf_token %}
+                    <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                    <button
+                      type="submit"
+                      class="inline-flex items-center gap-2 rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    >
+                      <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                      Roll back override
+                    </button>
+                  </form>
+                {% endif %}
+              {% endif %}
+
+              {% if can_publish and row.state.drift_detected and row.state.current_version_id and row.state.remote_kind != "managed" %}
                 <form
                   method="post"
                   action="{% url 'deployments:deploy' rule.pk %}"
@@ -163,7 +250,7 @@
                 </form>
               {% endif %}
 
-              {% if can_publish and row.state.current_version and versions|length > 1 %}
+              {% if can_publish and row.state.current_version and versions|length > 1 and row.state.remote_kind != "managed" %}
                 <form
                   method="post"
                   action="{% url 'deployments:rollback' rule.pk %}"
@@ -195,6 +282,108 @@
                 </form>
               {% endif %}
             </div>
+          {% endif %}
+
+          {% if can_publish and supports_managed_rules %}
+            {% if not row.state or row.state.remote_kind == "managed" %}
+              <dialog
+                id="managed-override-{{ row.target.pk }}"
+                class="w-full max-w-lg rounded-lg border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 backdrop:backdrop-blur-xs"
+                aria-labelledby="managed-override-title-{{ row.target.pk }}"
+              >
+                <form
+                  method="post"
+                  action="{% url 'deployments:managed_override' rule.pk %}"
+                  class="p-5"
+                  data-confirm="Update the managed override for {{ rule.name }} on {{ row.target.name }}?{% if row.target.is_production %} This is a LIVE production target.{% endif %}"
+                >
+                  {% csrf_token %}
+                  <input type="hidden" name="target_id" value="{{ row.target.pk }}" />
+                  <div class="flex items-start justify-between gap-4">
+                    <div>
+                      <h2 id="managed-override-title-{{ row.target.pk }}" class="flex items-center gap-2 text-lg font-semibold">
+                        <i class="fa-solid fa-sliders text-cyan-300" aria-hidden="true"></i>
+                        Managed override
+                      </h2>
+                      <p class="mt-1 text-xs text-slate-400">
+                        {{ row.target.name }} · {{ row.target.get_environment_display }}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-dialog-close="managed-override-{{ row.target.pk }}"
+                      aria-label="Close managed override editor"
+                      class="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    >
+                      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                  </div>
+
+                  <div class="mt-4 space-y-4 text-sm">
+                    <label class="block text-xs text-slate-400">
+                      Remote managed rule ID
+                      <input
+                        type="text"
+                        name="remote_id"
+                        required
+                        value="{{ row.state.remote_id }}"
+                        class="mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                      />
+                    </label>
+                    <label class="flex items-center gap-3 text-slate-200">
+                      <input
+                        type="checkbox"
+                        name="enabled"
+                        class="h-4 w-4 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-indigo-400"
+                        {% if not row.state or row.state.desired_enabled %}checked{% endif %}
+                      />
+                      <span>
+                        Enabled
+                        <span class="block text-xs text-slate-500">Disabling a live rule requires confirmation.</span>
+                      </span>
+                    </label>
+                    <label class="flex items-center gap-3 text-slate-200">
+                      <input
+                        type="checkbox"
+                        name="generate_issue"
+                        class="h-4 w-4 rounded border-slate-600 bg-slate-950 text-indigo-500 focus:ring-indigo-400"
+                        {% if row.state.desired_generate_issue == False %}{% else %}checked{% endif %}
+                      />
+                      <span>
+                        Generate issue
+                        <span class="block text-xs text-slate-500">Whether detections create Wiz issues.</span>
+                      </span>
+                    </label>
+                    <label class="block text-xs text-slate-400">
+                      Scope exclusions
+                      <textarea
+                        name="scope_exclusions"
+                        rows="3"
+                        placeholder="One resource id or name per line, or comma-separated"
+                        class="mt-1 block w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                      >{{ row.state.desired_scope_exclusions|join:", " }}</textarea>
+                    </label>
+                  </div>
+
+                  <div class="mt-5 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      data-dialog-close="managed-override-{{ row.target.pk }}"
+                      class="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      class="inline-flex items-center gap-2 rounded-md bg-cyan-600 px-3 py-2 text-sm font-medium text-white hover:bg-cyan-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    >
+                      <i class="fa-solid fa-check" aria-hidden="true"></i>
+                      Queue override update
+                    </button>
+                  </div>
+                </form>
+              </dialog>
+            {% endif %}
           {% endif %}
         </article>
       {% endfor %}

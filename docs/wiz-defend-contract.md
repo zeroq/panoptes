@@ -96,6 +96,16 @@ Built-in Wiz rules can be governed without a Panoptes-authored query:
 - `compare_managed_override(remote_state, ...)` in
   `panoptes/deployments/drift.py` compares only the requested override fields
   (plus the managed/custom kind) instead of query/description/tag drift.
+- The deployment workflow represents a managed remote rule with
+  `DeploymentState.remote_kind="managed"` and a `remote_id`; no local
+  `RuleVersion` body is required. Desired `enabled`, `generate_issue`, and
+  `scope_exclusions` values are persisted on the state and snapshotted on each
+  `Deployment` history row.
+- Deploy/rollback tasks call `update_managed_override` for managed rows, and
+  drift checks call `compare_managed_override`. Disabled managed overrides
+  settle in the `disabled` deployment status. The rule detail panel exposes a
+  confirmed edit dialog and a rollback action for the previous override values;
+  every request and completion is written to the audit log.
 
 > Managed classification and the `scopeExclusions` field are assumptions until
 > verified against a live tenant (#17 / #18). The contract verifier now checks

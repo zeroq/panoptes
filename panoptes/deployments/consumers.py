@@ -50,6 +50,7 @@ class DeploymentProgressConsumer(AsyncJsonWebsocketConsumer):
             "message": deployment.message,
             "terminal": deployment.is_terminal,
             "rule": deployment.rule.name,
-            "version": deployment.rule_version.semver,
+            "version": deployment.rule_version.semver if deployment.rule_version_id else "",
+            "remote_kind": deployment.remote_kind or "custom",
             "target": deployment.target.name,
         }

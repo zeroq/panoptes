@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import asdict
 from datetime import datetime
 
@@ -18,6 +20,22 @@ from panoptes.deployments.models import (
     DeploymentTarget,
 )
 from panoptes.rules.models import Rule, RuleStatus, RuleVersion
+
+
+def normalize_scope_exclusions(values: str | Iterable[str] | None) -> list[str]:
+    """Normalize managed-rule scope exclusions to a deduplicated list."""
+    if values is None:
+        return []
+    if isinstance(values, str):
+        items: Iterable[object] = re.split(r"[,\n]", values)
+    else:
+        items = values
+    normalized: list[str] = []
+    for value in items:
+        text = str(value or "").strip()
+        if text and text not in normalized:
+            normalized.append(text)
+    return normalized
 
 
 def remote_state_to_dict(remote_state: RemoteRuleState) -> dict:
@@ -69,22 +87,51 @@ def _request_deployment(
     *,
     rule: Rule,
     target: DeploymentTarget,
-    rule_version: RuleVersion,
+    rule_version: RuleVersion | None,
     action: str,
     actor=None,
     enabled: bool = True,
     message: str = "",
     previous_deployment: Deployment | None = None,
     rollback_of: Deployment | None = None,
+    remote_kind: str | None = None,
+    remote_id: str | None = None,
+    generate_issue: bool | None = None,
+    scope_exclusions: str | Iterable[str] | None = None,
+    sync_desired: bool = True,
 ) -> Deployment:
-    _validate_version(rule, rule_version)
+    if rule_version is not None:
+        _validate_version(rule, rule_version)
     if target.platform != rule.platform:
         raise DeploymentConflict("Deployment target does not match the rule platform")
+
+    kind = remote_kind or ("managed" if rule_version is None else "custom")
+    if kind == "managed" and not str(remote_id or "").strip():
+        raise DeploymentConflict("A remote managed rule id is required")
+    normalized_scope = (
+        normalize_scope_exclusions(scope_exclusions) if scope_exclusions is not None else None
+    )
+    normalized_remote_id = str(remote_id or "").strip()
 
     state, _ = DeploymentState.objects.select_for_update().get_or_create(
         rule=rule,
         target=target,
     )
+    if sync_desired:
+        if kind == "managed" and state.remote_kind and state.remote_kind != "managed":
+            raise DeploymentConflict(
+                "This target is already tracking a custom deployment; "
+                "cannot attach a managed override to it"
+            )
+        if (
+            kind == "custom"
+            and state.remote_kind == "managed"
+            and (state.remote_id or state.desired_scope_exclusions)
+        ):
+            raise DeploymentConflict(
+                "This target is linked to a managed remote rule; "
+                "update the managed override instead of deploying a custom version"
+            )
     active = _active_deployment(rule, target)
     if active is not None:
         raise DeploymentConflict(
@@ -106,6 +153,10 @@ def _request_deployment(
                 action=action,
                 status=DeploymentStatus.PENDING,
                 enabled=enabled,
+                remote_kind=kind,
+                generate_issue=generate_issue,
+                scope_exclusions=normalized_scope,
+                remote_id=normalized_remote_id if kind == "managed" else "",
                 message=message,
                 requested_by=actor if getattr(actor, "is_authenticated", False) else None,
                 previous_deployment=previous_deployment,
@@ -118,8 +169,29 @@ def _request_deployment(
 
     state.status = DeploymentStatus.PENDING
     state.desired_enabled = enabled
+    if sync_desired:
+        state.remote_kind = kind
+        if kind == "managed":
+            state.current_version = None
+            state.remote_id = normalized_remote_id
+            if generate_issue is not None:
+                state.desired_generate_issue = generate_issue
+            if normalized_scope is not None:
+                state.desired_scope_exclusions = normalized_scope
     state.last_error = ""
-    state.save(update_fields=["status", "desired_enabled", "last_error", "updated_at"])
+    state.save(
+        update_fields=[
+            "status",
+            "desired_enabled",
+            "remote_kind",
+            "current_version",
+            "remote_id",
+            "desired_generate_issue",
+            "desired_scope_exclusions",
+            "last_error",
+            "updated_at",
+        ]
+    )
 
     record_audit(
         actor,
@@ -131,7 +203,13 @@ def _request_deployment(
             "target_id": str(target.pk),
             "target": target.name,
             "environment": target.environment,
-            "version": rule_version.semver,
+            "version": rule_version.semver if rule_version is not None else "",
+            "remote_kind": kind,
+            "remote_id": normalized_remote_id,
+            "enabled": enabled,
+            "generate_issue": generate_issue,
+            "scope_exclusions": normalized_scope or [],
+            "rollback_of": str(rollback_of.pk) if rollback_of else "",
         },
     )
     return deployment
@@ -163,6 +241,89 @@ def request_deploy(
         actor=actor,
         enabled=enabled,
         message=message,
+    )
+
+
+def request_managed_override(
+    *,
+    rule: Rule,
+    target: DeploymentTarget,
+    remote_id: str,
+    enabled: bool = True,
+    generate_issue: bool | None = None,
+    scope_exclusions: str | Iterable[str] | None = None,
+    actor=None,
+    message: str = "",
+) -> Deployment:
+    """Queue a managed-rule override update without requiring a local version body."""
+    _ensure_not_archived(rule)
+    return _request_deployment(
+        rule=rule,
+        target=target,
+        rule_version=None,
+        action=DeploymentAction.DEPLOY,
+        actor=actor,
+        enabled=enabled,
+        message=message,
+        remote_kind="managed",
+        remote_id=remote_id,
+        generate_issue=generate_issue,
+        scope_exclusions=scope_exclusions,
+    )
+
+
+def _synced_managed_history(rule: Rule, target: DeploymentTarget, limit: int = 2):
+    return list(
+        Deployment.objects.filter(
+            rule=rule,
+            target=target,
+            remote_kind="managed",
+            status__in=[DeploymentStatus.SYNCED, DeploymentStatus.DISABLED],
+        )
+        .exclude(action=DeploymentAction.DRIFT_CHECK)
+        .order_by("-created_at")[:limit]
+    )
+
+
+def request_managed_rollback(
+    *,
+    rule: Rule,
+    target: DeploymentTarget,
+    actor=None,
+    message: str = "",
+) -> Deployment:
+    """Restore the desired override values from the previous managed deployment."""
+    _ensure_not_archived(rule)
+    history = _synced_managed_history(rule, target, limit=2)
+    if len(history) < 2:
+        raise DeploymentConflict("No previous managed override is available to roll back to")
+    current, previous = history
+    state = DeploymentState.objects.filter(rule=rule, target=target).first()
+    remote_id = previous.remote_id or current.remote_id or (state.remote_id if state else "")
+    previous_scope = (
+        previous.scope_exclusions
+        if previous.scope_exclusions is not None
+        else (list(state.desired_scope_exclusions) if state else [])
+    )
+    previous_generate_issue = (
+        previous.generate_issue
+        if previous.generate_issue is not None
+        else (state.desired_generate_issue if state else None)
+    )
+    return _request_deployment(
+        rule=rule,
+        target=target,
+        rule_version=None,
+        action=DeploymentAction.ROLLBACK,
+        actor=actor,
+        enabled=previous.enabled,
+        message=message or "Roll back to the previous managed override",
+        remote_kind="managed",
+        remote_id=remote_id,
+        generate_issue=previous_generate_issue,
+        scope_exclusions=previous_scope,
+        previous_deployment=current,
+        rollback_of=current,
     )
 
 
@@ -198,9 +359,12 @@ def request_drift_check(
     state = DeploymentState.objects.filter(rule=rule, target=target).first()
     if state is None or not state.remote_id:
         raise DeploymentConflict("This rule has not been deployed to the selected target")
-    rule_version = state.current_version or rule.latest_version
-    if rule_version is None:
-        raise DeploymentConflict("This rule has no version to compare")
+    is_managed = state.remote_kind == "managed"
+    rule_version = None
+    if not is_managed:
+        rule_version = state.current_version or rule.latest_version
+        if rule_version is None:
+            raise DeploymentConflict("This rule has no version to compare")
     return _request_deployment(
         rule=rule,
         target=target,
@@ -209,6 +373,11 @@ def request_drift_check(
         actor=actor,
         enabled=state.desired_enabled,
         message="Drift check",
+        remote_kind=state.remote_kind or "custom",
+        remote_id=state.remote_id if is_managed else None,
+        generate_issue=state.desired_generate_issue if is_managed else None,
+        scope_exclusions=(list(state.desired_scope_exclusions) if is_managed else None),
+        sync_desired=False,
     )
 
 
@@ -236,7 +405,8 @@ def mark_running(deployment: Deployment) -> Deployment:
         target=locked,
         metadata={
             "action": locked.action,
-            "version": locked.rule_version.semver,
+            "version": locked.rule_version.semver if locked.rule_version_id else "",
+            "remote_kind": locked.remote_kind or "custom",
             "target": locked.target.name,
         },
     )
@@ -263,7 +433,11 @@ def complete_deployment(
     remote_id = result.remote_id or state.remote_id
     state_payload = remote_state_to_dict(remote_state) if remote_state else dict(result.raw)
 
-    locked.status = DeploymentStatus.SYNCED
+    is_managed = locked.remote_kind == "managed" or locked.rule_version_id is None
+    status = (
+        DeploymentStatus.DISABLED if is_managed and not locked.enabled else DeploymentStatus.SYNCED
+    )
+    locked.status = status
     locked.remote_id = remote_id
     locked.remote_state = state_payload
     locked.message = result.message
@@ -278,9 +452,20 @@ def complete_deployment(
         ]
     )
 
-    state.current_version = locked.rule_version
-    state.status = DeploymentStatus.SYNCED
-    state.remote_id = remote_id
+    if is_managed:
+        state.current_version = None
+        state.remote_kind = "managed"
+        if locked.remote_id:
+            state.remote_id = locked.remote_id
+        if locked.generate_issue is not None:
+            state.desired_generate_issue = locked.generate_issue
+        if locked.scope_exclusions is not None:
+            state.desired_scope_exclusions = normalize_scope_exclusions(locked.scope_exclusions)
+    else:
+        state.current_version = locked.rule_version
+        state.remote_kind = locked.remote_kind or "custom"
+        state.remote_id = remote_id
+    state.status = status
     state.remote_state = state_payload
     state.drift = {}
     state.last_error = ""
@@ -291,11 +476,14 @@ def complete_deployment(
         update_fields=[
             "current_version",
             "status",
+            "remote_kind",
             "remote_id",
             "remote_state",
             "drift",
             "last_error",
             "desired_enabled",
+            "desired_generate_issue",
+            "desired_scope_exclusions",
             "last_deployed_at",
             "last_deployed_by",
             "updated_at",
@@ -308,7 +496,15 @@ def complete_deployment(
         target=locked,
         metadata={
             "action": locked.action,
-            "version": locked.rule_version.semver,
+            "version": locked.rule_version.semver if locked.rule_version_id else "",
+            "remote_kind": "managed" if is_managed else (locked.remote_kind or "custom"),
+            "enabled": locked.enabled,
+            "generate_issue": locked.generate_issue,
+            "scope_exclusions": (
+                normalize_scope_exclusions(locked.scope_exclusions)
+                if locked.scope_exclusions is not None
+                else []
+            ),
             "target": locked.target.name,
             "remote_id": remote_id,
             "rollback_of": str(locked.rollback_of_id or ""),
@@ -345,7 +541,8 @@ def fail_deployment(deployment: Deployment, error: Exception) -> Deployment:
         target=locked,
         metadata={
             "action": locked.action,
-            "version": locked.rule_version.semver,
+            "version": locked.rule_version.semver if locked.rule_version_id else "",
+            "remote_kind": locked.remote_kind or "custom",
             "target": locked.target.name,
             "error": message,
             "retryable": bool(getattr(error, "retryable", False)),
@@ -370,7 +567,13 @@ def complete_drift_check(
     now = checked_at or timezone.now()
     payload = remote_state_to_dict(remote_state)
     drift_payload = report.as_dict(checked_at=now.isoformat())
-    status = DeploymentStatus.DRIFTED if report.detected else DeploymentStatus.SYNCED
+    is_managed = locked.remote_kind == "managed" or locked.rule_version_id is None
+    if report.detected:
+        status = DeploymentStatus.DRIFTED
+    elif is_managed and not locked.enabled:
+        status = DeploymentStatus.DISABLED
+    else:
+        status = DeploymentStatus.SYNCED
 
     locked.status = status
     locked.remote_id = remote_state.remote_id
@@ -397,7 +600,10 @@ def complete_drift_check(
         rule=locked.rule,
         target=locked.target,
     )
-    if state.current_version is None:
+    if is_managed:
+        state.current_version = None
+        state.remote_kind = "managed"
+    elif state.current_version is None:
         state.current_version = locked.rule_version
     state.status = status
     state.remote_id = remote_state.remote_id
@@ -408,6 +614,7 @@ def complete_drift_check(
     state.save(
         update_fields=[
             "current_version",
+            "remote_kind",
             "status",
             "remote_id",
             "remote_state",
@@ -425,7 +632,8 @@ def complete_drift_check(
         metadata={
             "detected": report.detected,
             "difference_count": len(report.differences),
-            "version": locked.rule_version.semver,
+            "version": locked.rule_version.semver if locked.rule_version_id else "",
+            "remote_kind": locked.remote_kind or ("managed" if is_managed else "custom"),
             "target": locked.target.name,
         },
     )

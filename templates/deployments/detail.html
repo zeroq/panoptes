@@ -17,7 +17,7 @@
       <div>
         <h1 class="flex flex-wrap items-center gap-3 text-2xl font-semibold">
           {{ deployment.get_action_display }}
-          <span class="font-mono text-lg text-slate-400">v{{ deployment.rule_version.semver }}</span>
+          <span class="font-mono text-lg text-slate-400">{{ deployment.version_label }}</span>
           {% include "deployments/_status_badge.html" with status=deployment.status %}
         </h1>
         <p class="mt-1 text-sm text-slate-400">
@@ -62,6 +62,17 @@
         <h2 class="text-xs uppercase tracking-wide text-slate-500">Target</h2>
         <p class="mt-1 text-sm text-slate-200">{{ deployment.target }}</p>
       </div>
+      {% if deployment.remote_kind == "managed" %}
+        <div class="sm:col-span-2">
+          <h2 class="text-xs uppercase tracking-wide text-slate-500">Managed override</h2>
+          <p class="mt-1 text-sm text-slate-200">
+            {% if deployment.enabled %}Enabled{% else %}Disabled{% endif %}
+            · Generate issue:
+            {% if deployment.generate_issue == False %}off{% elif deployment.generate_issue %}on{% else %}not set{% endif %}
+            · Scope exclusions: {{ deployment.scope_exclusions|join:", "|default:"none" }}
+          </p>
+        </div>
+      {% endif %}
       {% if deployment.previous_deployment %}
         <div class="sm:col-span-2">
           <h2 class="text-xs uppercase tracking-wide text-slate-500">Previous deployment</h2>

@@ -9,7 +9,13 @@ from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
 from panoptes.deployments import services
 from panoptes.deployments.errors import DeploymentError
-from panoptes.deployments.forms import DeployRequestForm, DriftCheckForm, RollbackRequestForm
+from panoptes.deployments.forms import (
+    DeployRequestForm,
+    DriftCheckForm,
+    ManagedOverrideForm,
+    ManagedRollbackForm,
+    RollbackRequestForm,
+)
 from panoptes.deployments.models import Deployment, DeploymentTarget
 from panoptes.deployments.tasks import (
     check_deployment_drift,
@@ -124,6 +130,73 @@ def request_drift_check(request, rule_id):
     else:
         check_deployment_drift.delay(str(deployment.pk))
         messages.success(request, f"Queued drift check for {rule.name} on {target.name}.")
+    return redirect("rules:detail", pk=rule.pk)
+
+
+@role_required(Role.ENGINEER)
+@require_POST
+def request_managed_override(request, rule_id):
+    rule = get_object_or_404(Rule, pk=rule_id)
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(
+            request,
+            "Cannot edit a managed override for an archived rule; restore it first.",
+        )
+        return redirect("rules:detail", pk=rule.pk)
+    form = ManagedOverrideForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose a target and valid managed override values.")
+        return redirect("rules:detail", pk=rule.pk)
+
+    target = _target(rule, form.cleaned_data["target_id"])
+    try:
+        deployment = services.request_managed_override(
+            rule=rule,
+            target=target,
+            remote_id=form.cleaned_data["remote_id"],
+            enabled=form.cleaned_data["enabled"],
+            generate_issue=form.cleaned_data["generate_issue"],
+            scope_exclusions=form.cleaned_data["scope_exclusions"],
+            actor=request.user,
+        )
+    except DeploymentError as exc:
+        messages.error(request, str(exc))
+    else:
+        deploy_rule_deployment.delay(str(deployment.pk))
+        messages.success(
+            request,
+            f"Queued managed override update for {rule.name} on {target.name}.",
+        )
+    return redirect("rules:detail", pk=rule.pk)
+
+
+@role_required(Role.ENGINEER)
+@require_POST
+def request_managed_rollback(request, rule_id):
+    rule = get_object_or_404(Rule, pk=rule_id)
+    if rule.status == RuleStatus.ARCHIVED:
+        messages.error(
+            request,
+            "Cannot roll back a managed override for an archived rule; restore it first.",
+        )
+        return redirect("rules:detail", pk=rule.pk)
+    form = ManagedRollbackForm(request.POST)
+    if not form.is_valid():
+        messages.error(request, "Choose a valid deployment target.")
+        return redirect("rules:detail", pk=rule.pk)
+
+    target = _target(rule, form.cleaned_data["target_id"])
+    try:
+        deployment = services.request_managed_rollback(
+            rule=rule,
+            target=target,
+            actor=request.user,
+        )
+    except DeploymentError as exc:
+        messages.error(request, str(exc))
+    else:
+        deploy_rule_deployment.delay(str(deployment.pk))
+        messages.success(request, f"Queued managed override rollback for {rule.name}.")
     return redirect("rules:detail", pk=rule.pk)
 
 
