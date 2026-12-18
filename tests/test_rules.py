@@ -24,6 +24,7 @@ from panoptes.rules.services import (
     create_rule_version,
     restore_rule,
     set_rule_status,
+    sync_rule_tags,
 )
 from panoptes.rules.views import TAG_SEARCH_LIMIT
 
@@ -545,6 +546,66 @@ def test_saving_rule_resyncs_tags(rule):
     rule.save(update_fields=["tags", "updated_at"])
 
     assert set(rule.tag_links.values_list("name", flat=True)) == {"cloud"}
+
+
+@pytest.mark.django_db
+def test_queryset_update_normalizes_and_reindexes_tags(rule):
+    Rule.objects.filter(pk=rule.pk).update(tags=["Cloud ", "cloud", "Ops"])
+
+    rule.refresh_from_db()
+    assert rule.tags == ["cloud", "ops"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"cloud", "ops"}
+
+
+@pytest.mark.django_db
+def test_queryset_bulk_update_normalizes_and_reindexes_tags(rule, engineer_user):
+    other = create_rule(
+        name="Other Rule",
+        platform=Platform.CROWDSTRIKE,
+        tags=["old-tag"],
+        created_by=engineer_user,
+    )
+    rule.tags = ["Cloud ", "cloud", "Ops"]
+    other.tags = ["Identity", "identity", "Runtime"]
+    updated = Rule.objects.bulk_update([rule, other], ["tags"])
+
+    assert updated == 2
+    rule.refresh_from_db()
+    other.refresh_from_db()
+    assert rule.tags == ["cloud", "ops"]
+    assert other.tags == ["identity", "runtime"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"cloud", "ops"}
+    assert set(other.tag_links.values_list("name", flat=True)) == {"identity", "runtime"}
+
+
+@pytest.mark.django_db
+def test_queryset_bulk_create_normalizes_and_indexes_tags():
+    created = Rule.objects.bulk_create(
+        [
+            Rule(
+                name="Bulk Rule",
+                platform=Platform.CROWDSTRIKE,
+                tags=["Cloud ", "cloud", "Ops"],
+            )
+        ]
+    )
+
+    rule = created[0]
+    assert rule.tags == ["cloud", "ops"]
+    assert set(rule.tag_links.values_list("name", flat=True)) == {"cloud", "ops"}
+
+
+@pytest.mark.django_db
+def test_sync_rule_tags_repairs_after_raw_bulk_update(rule):
+    Rule._base_manager.filter(pk=rule.pk).update(tags=["Legacy ", "legacy", "Ops"])
+    stale = Rule.objects.get(pk=rule.pk)
+    assert stale.tags == ["Legacy ", "legacy", "Ops"]
+
+    sync_rule_tags(stale)
+
+    stale.refresh_from_db()
+    assert stale.tags == ["legacy", "ops"]
+    assert set(stale.tag_links.values_list("name", flat=True)) == {"legacy", "ops"}
 
 
 @pytest.mark.django_db
