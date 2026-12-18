@@ -454,7 +454,7 @@ def request_drift_check(
 
 
 @transaction.atomic
-def mark_running(deployment: Deployment) -> Deployment:
+def mark_running(deployment: Deployment, *, attempt: int = 1) -> Deployment:
     locked = Deployment.objects.select_for_update().get(pk=deployment.pk)
     if locked.is_terminal:
         return locked
@@ -480,6 +480,7 @@ def mark_running(deployment: Deployment) -> Deployment:
             "version": locked.rule_version.semver if locked.rule_version_id else "",
             "remote_kind": locked.remote_kind or "custom",
             "target": locked.target.name,
+            "attempt": attempt,
         },
     )
     return locked
@@ -588,7 +589,63 @@ def complete_deployment(
 
 
 @transaction.atomic
-def fail_deployment(deployment: Deployment, error: Exception) -> Deployment:
+def schedule_deployment_retry(
+    deployment: Deployment,
+    error: Exception,
+    *,
+    attempt: int,
+    max_attempts: int,
+    delay_seconds: float,
+    retry_after: float | None = None,
+) -> Deployment:
+    """Return a failed attempt to a queued state while Celery retries it."""
+    locked = (
+        Deployment.objects.select_for_update()
+        .select_related("rule", "target", "rule_version", "requested_by")
+        .get(pk=deployment.pk)
+    )
+    error_message = str(error) or error.__class__.__name__
+    locked.status = DeploymentStatus.PENDING
+    locked.message = f"Retry {attempt + 1}/{max_attempts} in {delay_seconds:g}s: {error_message}"
+    locked.save(update_fields=["status", "message"])
+
+    state, _ = DeploymentState.objects.select_for_update().get_or_create(
+        rule=locked.rule,
+        target=locked.target,
+    )
+    state.status = DeploymentStatus.PENDING
+    state.last_error = error_message
+    state.save(update_fields=["status", "last_error", "updated_at"])
+
+    record_audit(
+        locked.requested_by,
+        "deployment.retry",
+        target=locked,
+        metadata={
+            "action": locked.action,
+            "version": locked.rule_version.semver if locked.rule_version_id else "",
+            "remote_kind": locked.remote_kind or "custom",
+            "target": locked.target.name,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+            "delay_seconds": delay_seconds,
+            "retry_after": retry_after,
+            "error": error_message,
+            "error_type": error.__class__.__name__,
+            "retryable": True,
+        },
+    )
+    return locked
+
+
+@transaction.atomic
+def fail_deployment(
+    deployment: Deployment,
+    error: Exception,
+    *,
+    attempts: int = 1,
+    max_attempts: int | None = None,
+) -> Deployment:
     locked = (
         Deployment.objects.select_for_update()
         .select_related("rule", "target", "rule_version", "requested_by")
@@ -620,6 +677,8 @@ def fail_deployment(deployment: Deployment, error: Exception) -> Deployment:
             "target": locked.target.name,
             "error": message,
             "retryable": bool(getattr(error, "retryable", False)),
+            "attempts": attempts,
+            "max_attempts": max_attempts or attempts,
         },
     )
     return locked

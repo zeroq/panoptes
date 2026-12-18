@@ -11,7 +11,13 @@ from django.db import IntegrityError, transaction
 from django.urls import reverse
 
 from panoptes.accounts.models import AuditLog
-from panoptes.connectors.base import ConnectorTransientError, DeploymentResult, RemoteRuleState
+from panoptes.connectors.base import (
+    ConnectorRateLimitError,
+    ConnectorResponseError,
+    ConnectorTransientError,
+    DeploymentResult,
+    RemoteRuleState,
+)
 from panoptes.deployments import services
 from panoptes.deployments.drift import compare_remote_state
 from panoptes.deployments.errors import DeploymentConflict
@@ -24,6 +30,7 @@ from panoptes.deployments.models import (
     TargetEnvironment,
 )
 from panoptes.deployments.progress import deployment_group_name
+from panoptes.deployments.retry import classify_failure
 from panoptes.deployments.routing import websocket_urlpatterns
 from panoptes.deployments.tasks import check_deployment_drift, deploy_rule_deployment
 from panoptes.rules.metadata import annotate_payload
@@ -106,6 +113,39 @@ class FakeConnector:
 class FailingConnector(FakeConnector):
     def deploy_rule(self, rule_version, **kwargs):
         raise ConnectorTransientError("vendor timeout")
+
+
+class FlakyConnector(FakeConnector):
+    def __init__(self, remote_state, *, failures=1, error=None):
+        super().__init__(remote_state)
+        self.failures_remaining = failures
+        self.error = error or ConnectorTransientError("vendor timeout")
+        self.deploy_attempts = 0
+
+    def deploy_rule(self, rule_version, **kwargs):
+        self.deploy_attempts += 1
+        if self.deploy_attempts <= self.failures_remaining:
+            raise self.error
+        return super().deploy_rule(rule_version, **kwargs)
+
+
+class RateLimitedDriftConnector(FakeConnector):
+    def __init__(self, remote_state, *, error, failures=1):
+        super().__init__(remote_state)
+        self.error = error
+        self.failures_remaining = failures
+        self.fetch_attempts = 0
+
+    def fetch_deployed_state(self, remote_id):
+        self.fetch_attempts += 1
+        if self.fetch_attempts <= self.failures_remaining:
+            raise self.error
+        return super().fetch_deployed_state(remote_id)
+
+
+class NonRetryableConnector(FakeConnector):
+    def deploy_rule(self, rule_version, **kwargs):
+        raise ConnectorResponseError("invalid payload", retryable=False)
 
 
 class WebsocketCommunicator:
@@ -227,7 +267,7 @@ def test_deploy_task_updates_state_and_audits(rule, version, target, engineer_us
     ).exists()
 
 
-def test_deploy_task_failure_is_recorded(rule, version, target, engineer_user, monkeypatch):
+def test_deploy_task_failure_schedules_retry(rule, version, target, engineer_user, monkeypatch):
     connector = FailingConnector(matching_remote(version))
     events = patch_connector(monkeypatch, connector)
     deployment = services.request_deploy(
@@ -242,14 +282,187 @@ def test_deploy_task_failure_is_recorded(rule, version, target, engineer_user, m
 
     deployment.refresh_from_db()
     state = DeploymentState.objects.get(rule=rule, target=target)
-    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.status == DeploymentStatus.PENDING
+    assert "Retry 2/4 in 30s" in deployment.message
     assert "vendor timeout" in deployment.message
-    assert state.status == DeploymentStatus.FAILED
+    assert state.status == DeploymentStatus.PENDING
     assert state.last_error == "vendor timeout"
     assert connector.closed is True
-    assert events == ["started", "failed"]
+    assert events == ["started", "retrying"]
+    retry = AuditLog.objects.get(action="deployment.retry", target_id=str(deployment.pk))
+    assert retry.metadata["attempt"] == 1
+    assert retry.metadata["max_attempts"] == 4
+    assert retry.metadata["delay_seconds"] == 30.0
+    assert retry.metadata["error_type"] == "ConnectorTransientError"
+    assert retry.metadata["retryable"] is True
+    assert not AuditLog.objects.filter(
+        action="deployment.failed", target_id=str(deployment.pk)
+    ).exists()
+
+
+def test_retry_policy_uses_exponential_backoff_and_retry_after(settings):
+    settings.PANOPTES_DEPLOYMENT_RETRY_MAX_ATTEMPTS = 4
+    settings.PANOPTES_DEPLOYMENT_RETRY_BASE_SECONDS = 10
+    settings.PANOPTES_DEPLOYMENT_RETRY_MAX_SECONDS = 25
+
+    first = classify_failure(ConnectorTransientError("timeout"), attempt=1)
+    second = classify_failure(ConnectorTransientError("timeout"), attempt=2)
+    third = classify_failure(ConnectorTransientError("timeout"), attempt=3)
+    limited = classify_failure(ConnectorRateLimitError("slow down", retry_after=120), attempt=1)
+    exhausted = classify_failure(ConnectorTransientError("timeout"), attempt=4)
+    fatal = classify_failure(ConnectorResponseError("bad request"), attempt=1)
+
+    assert (first.should_retry, first.delay_seconds) == (True, 10.0)
+    assert (second.should_retry, second.delay_seconds) == (True, 20.0)
+    assert (third.should_retry, third.delay_seconds) == (True, 25.0)
+    assert (limited.should_retry, limited.delay_seconds) == (True, 120.0)
+    assert limited.retry_after == 120.0
+    assert exhausted.should_retry is False
+    assert exhausted.exhausted is True
+    assert fatal.should_retry is False
+    assert fatal.retryable is False
+
+
+def test_deploy_task_retries_transient_failure_then_succeeds(
+    rule, version, target, engineer_user, monkeypatch, settings
+):
+    settings.PANOPTES_DEPLOYMENT_RETRY_MAX_ATTEMPTS = 4
+    settings.PANOPTES_DEPLOYMENT_RETRY_BASE_SECONDS = 5
+    connector = FlakyConnector(matching_remote(version), failures=1)
+    events = patch_connector(monkeypatch, connector)
+    deployment = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    result = deploy_rule_deployment.apply(args=[str(deployment.pk)])
+    assert result.successful()
+
+    deployment.refresh_from_db()
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    assert deployment.status == DeploymentStatus.SYNCED
+    assert state.status == DeploymentStatus.SYNCED
+    assert state.current_version == version
+    assert connector.deploy_attempts == 2
+    assert events == ["started", "retrying", "started", "succeeded"]
+
+    retries = list(AuditLog.objects.filter(action="deployment.retry", target_id=str(deployment.pk)))
+    assert len(retries) == 1
+    assert retries[0].metadata["attempt"] == 1
+    assert retries[0].metadata["delay_seconds"] == 5.0
+    started = list(
+        AuditLog.objects.filter(action="deployment.started", target_id=str(deployment.pk))
+    )
+    assert sorted(entry.metadata["attempt"] for entry in started) == [1, 2]
+    assert AuditLog.objects.filter(
+        action="deployment.succeeded", target_id=str(deployment.pk)
+    ).exists()
+    assert not AuditLog.objects.filter(
+        action="deployment.failed", target_id=str(deployment.pk)
+    ).exists()
+
+
+def test_deploy_task_exhausts_retries_and_fails(
+    rule, version, target, engineer_user, monkeypatch, settings
+):
+    settings.PANOPTES_DEPLOYMENT_RETRY_MAX_ATTEMPTS = 3
+    settings.PANOPTES_DEPLOYMENT_RETRY_BASE_SECONDS = 1
+    connector = FlakyConnector(matching_remote(version), failures=10)
+    patch_connector(monkeypatch, connector)
+    deployment = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    result = deploy_rule_deployment.apply(args=[str(deployment.pk)])
+    assert result.failed()
+
+    deployment.refresh_from_db()
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    assert deployment.status == DeploymentStatus.FAILED
+    assert deployment.message == "vendor timeout"
+    assert state.status == DeploymentStatus.FAILED
+    assert connector.deploy_attempts == 3
+    retries = sorted(
+        AuditLog.objects.filter(action="deployment.retry", target_id=str(deployment.pk)),
+        key=lambda entry: entry.metadata["attempt"],
+    )
+    assert [entry.metadata["delay_seconds"] for entry in retries] == [1.0, 2.0]
+    started = list(
+        AuditLog.objects.filter(action="deployment.started", target_id=str(deployment.pk))
+    )
+    assert sorted(entry.metadata["attempt"] for entry in started) == [1, 2, 3]
     failed = AuditLog.objects.get(action="deployment.failed", target_id=str(deployment.pk))
+    assert failed.metadata["attempts"] == 3
+    assert failed.metadata["max_attempts"] == 3
     assert failed.metadata["retryable"] is True
+
+
+def test_deploy_task_non_retryable_failure_is_immediate(
+    rule, version, target, engineer_user, monkeypatch
+):
+    connector = NonRetryableConnector(matching_remote(version))
+    events = patch_connector(monkeypatch, connector)
+    deployment = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+
+    result = deploy_rule_deployment.apply(args=[str(deployment.pk)])
+    assert result.failed()
+
+    deployment.refresh_from_db()
+    assert deployment.status == DeploymentStatus.FAILED
+    assert not AuditLog.objects.filter(
+        action="deployment.retry", target_id=str(deployment.pk)
+    ).exists()
+    assert (
+        AuditLog.objects.filter(action="deployment.started", target_id=str(deployment.pk)).count()
+        == 1
+    )
+    failed = AuditLog.objects.get(action="deployment.failed", target_id=str(deployment.pk))
+    assert failed.metadata["retryable"] is False
+    assert failed.metadata["attempts"] == 1
+    assert events == ["started", "failed"]
+
+
+def test_drift_task_honors_rate_limit_retry_after(
+    rule, version, target, engineer_user, monkeypatch, settings
+):
+    settings.PANOPTES_DEPLOYMENT_RETRY_MAX_ATTEMPTS = 2
+    connector = FakeConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deployed = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    deploy_rule_deployment.run(str(deployed.pk))
+
+    rate_limited = RateLimitedDriftConnector(
+        matching_remote(version),
+        error=ConnectorRateLimitError("too many requests", retry_after=120),
+    )
+    patch_connector(monkeypatch, rate_limited)
+    drift = services.request_drift_check(rule=rule, target=target, actor=engineer_user)
+
+    result = check_deployment_drift.apply(args=[str(drift.pk)])
+    assert result.successful()
+
+    drift.refresh_from_db()
+    assert drift.status == DeploymentStatus.SYNCED
+    assert rate_limited.fetch_attempts == 2
+    retry = AuditLog.objects.get(action="deployment.retry", target_id=str(drift.pk))
+    assert retry.metadata["delay_seconds"] == 120.0
+    assert retry.metadata["retry_after"] == 120.0
+    assert retry.metadata["max_attempts"] == 2
 
 
 def test_rollback_references_previous_version_and_keeps_history(

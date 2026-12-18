@@ -12,6 +12,7 @@ from panoptes.deployments.drift import compare_managed_override, compare_remote_
 from panoptes.deployments.errors import DeploymentConflict
 from panoptes.deployments.models import Deployment, DeploymentAction
 from panoptes.deployments.progress import broadcast_deployment
+from panoptes.deployments.retry import classify_failure
 from panoptes.deployments.services import (
     complete_deployment,
     complete_drift_check,
@@ -19,13 +20,18 @@ from panoptes.deployments.services import (
     get_state,
     mark_running,
     queue_all_drift_checks,
+    schedule_deployment_retry,
 )
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task
-def deploy_rule_deployment(deployment_id) -> dict:
+def _attempt_number(task) -> int:
+    return int(getattr(task.request, "retries", 0) or 0) + 1
+
+
+@shared_task(bind=True, max_retries=None)
+def deploy_rule_deployment(self, deployment_id) -> dict:
     deployment = (
         Deployment.objects.select_related("rule", "rule_version", "target", "requested_by")
         .filter(pk=deployment_id)
@@ -42,7 +48,8 @@ def deploy_rule_deployment(deployment_id) -> dict:
     if deployment.is_terminal:
         return {"status": deployment.status, "deployment_id": str(deployment.pk)}
 
-    deployment = mark_running(deployment)
+    attempt = _attempt_number(self)
+    deployment = mark_running(deployment, attempt=attempt)
     broadcast_deployment(deployment, "started", message="Deployment started")
     state = get_state(deployment.rule, deployment.target)
     connector = None
@@ -83,7 +90,24 @@ def deploy_rule_deployment(deployment_id) -> dict:
                 )
         deployment = complete_deployment(deployment, result, remote_state=remote_state)
     except Exception as exc:
-        deployment = fail_deployment(deployment, exc)
+        decision = classify_failure(exc, attempt=attempt)
+        if decision.should_retry:
+            deployment = schedule_deployment_retry(
+                deployment,
+                exc,
+                attempt=decision.attempt,
+                max_attempts=decision.max_attempts,
+                delay_seconds=decision.delay_seconds,
+                retry_after=decision.retry_after,
+            )
+            broadcast_deployment(deployment, "retrying", message=deployment.message)
+            raise self.retry(exc=exc, countdown=decision.delay_seconds) from exc
+        deployment = fail_deployment(
+            deployment,
+            exc,
+            attempts=decision.attempt,
+            max_attempts=decision.max_attempts,
+        )
         broadcast_deployment(deployment, "failed", message=str(exc))
         raise
     finally:
@@ -94,8 +118,8 @@ def deploy_rule_deployment(deployment_id) -> dict:
     return {"status": deployment.status, "deployment_id": str(deployment.pk)}
 
 
-@shared_task
-def check_deployment_drift(deployment_id) -> dict:
+@shared_task(bind=True, max_retries=None)
+def check_deployment_drift(self, deployment_id) -> dict:
     deployment = (
         Deployment.objects.select_related("rule", "rule_version", "target", "requested_by")
         .filter(pk=deployment_id)
@@ -108,7 +132,8 @@ def check_deployment_drift(deployment_id) -> dict:
     if deployment.is_terminal:
         return {"status": deployment.status, "deployment_id": str(deployment.pk)}
 
-    deployment = mark_running(deployment)
+    attempt = _attempt_number(self)
+    deployment = mark_running(deployment, attempt=attempt)
     broadcast_deployment(deployment, "started", message="Drift check started")
     state = get_state(deployment.rule, deployment.target)
     connector = None
@@ -137,7 +162,24 @@ def check_deployment_drift(deployment_id) -> dict:
             )
         deployment = complete_drift_check(deployment, report, remote_state)
     except Exception as exc:
-        deployment = fail_deployment(deployment, exc)
+        decision = classify_failure(exc, attempt=attempt)
+        if decision.should_retry:
+            deployment = schedule_deployment_retry(
+                deployment,
+                exc,
+                attempt=decision.attempt,
+                max_attempts=decision.max_attempts,
+                delay_seconds=decision.delay_seconds,
+                retry_after=decision.retry_after,
+            )
+            broadcast_deployment(deployment, "retrying", message=deployment.message)
+            raise self.retry(exc=exc, countdown=decision.delay_seconds) from exc
+        deployment = fail_deployment(
+            deployment,
+            exc,
+            attempts=decision.attempt,
+            max_attempts=decision.max_attempts,
+        )
         broadcast_deployment(deployment, "failed", message=str(exc))
         raise
     finally:
