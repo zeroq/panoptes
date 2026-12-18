@@ -70,6 +70,7 @@ class FakeConnector:
     def __init__(self, remote_state):
         self.remote_state = remote_state
         self.deploy_calls = []
+        self.status_calls = []
         self.closed = False
 
     def deploy_rule(self, rule_version, **kwargs):
@@ -81,6 +82,18 @@ class FakeConnector:
             status="updated",
             message="deployed",
             raw={"rule": {"id": self.remote_state.remote_id}},
+        )
+
+    def set_rule_status(self, remote_id, *, enabled):
+        self.status_calls.append((remote_id, enabled))
+        state = "enabled" if enabled else "disabled"
+        return DeploymentResult(
+            success=True,
+            platform=str(Platform.WIZ_DEFEND),
+            remote_id=remote_id,
+            status=state,
+            message=f"Wiz Defend rule {state}",
+            raw={"id": remote_id},
         )
 
     def fetch_deployed_state(self, remote_id):
@@ -846,3 +859,150 @@ def test_rule_detail_hides_payload_warning_within_limits(
     assert response.status_code == 200
     assert response.context["payload_fit"].changed is False
     assert "Payload limits will trim the pushed rule" not in content
+
+
+@pytest.mark.django_db
+def test_request_disable_disables_archived_rule_and_records_history(
+    rule, version, target, engineer_user, monkeypatch
+):
+    from panoptes.rules.services import archive_rule
+
+    connector = FakeConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deploy = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    deploy_rule_deployment.run(str(deploy.pk))
+    archive_rule(rule=rule, actor=engineer_user)
+
+    disable = services.request_disable(
+        rule=rule,
+        target=target,
+        actor=engineer_user,
+        message="Disable deployment when archiving rule",
+    )
+
+    assert disable.action == DeploymentAction.DISABLE
+    assert disable.enabled is False
+    assert disable.status == DeploymentStatus.PENDING
+    state = DeploymentState.objects.get(rule=rule, target=target)
+    assert state.status == DeploymentStatus.PENDING
+    assert state.desired_enabled is False
+
+    result = deploy_rule_deployment.run(str(disable.pk))
+
+    disable.refresh_from_db()
+    state.refresh_from_db()
+    assert result["status"] == DeploymentStatus.DISABLED
+    assert disable.status == DeploymentStatus.DISABLED
+    assert state.status == DeploymentStatus.DISABLED
+    assert state.desired_enabled is False
+    assert state.current_version == version
+    assert connector.status_calls == [("remote-1", False)]
+    audit = AuditLog.objects.get(action="deployment.succeeded", target_id=str(disable.pk))
+    assert audit.metadata["action"] == DeploymentAction.DISABLE
+    assert audit.metadata["enabled"] is False
+    assert Deployment.objects.filter(rule=rule, target=target).count() == 2
+
+
+@pytest.mark.django_db
+def test_request_disable_requires_remote_deployment(rule, target, engineer_user):
+    with pytest.raises(DeploymentConflict, match="no remote deployment to disable"):
+        services.request_disable(rule=rule, target=target, actor=engineer_user)
+
+
+@pytest.mark.django_db
+def test_archive_view_queues_disable_per_deployed_target(
+    rule, version, target, engineer_user, client, monkeypatch
+):
+    connector = FakeConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deploy = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    deploy_rule_deployment.run(str(deploy.pk))
+    undeployed_target = DeploymentTarget.objects.create(
+        platform=Platform.WIZ_DEFEND,
+        name="Wiz Test",
+        environment=TargetEnvironment.TEST,
+    )
+    queued = []
+    monkeypatch.setattr(
+        "panoptes.rules.views.deploy_rule_deployment.delay",
+        lambda deployment_id: queued.append(deployment_id),
+    )
+    client.force_login(engineer_user)
+
+    response = client.post(
+        reverse("rules:archive", args=[rule.pk]),
+        {"disable_deployments": "1"},
+    )
+
+    assert response.status_code == 302
+    rule.refresh_from_db()
+    assert rule.status == "archived"
+    disable = Deployment.objects.get(rule=rule, action=DeploymentAction.DISABLE)
+    assert disable.target == target
+    assert disable.status == DeploymentStatus.PENDING
+    assert disable.enabled is False
+    assert queued == [str(disable.pk)]
+    assert not Deployment.objects.filter(rule=rule, target=undeployed_target).exists()
+
+
+@pytest.mark.django_db
+def test_archive_view_without_option_does_not_queue_disable(
+    rule, version, target, engineer_user, client, monkeypatch
+):
+    connector = FakeConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deploy = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    deploy_rule_deployment.run(str(deploy.pk))
+    queued = []
+    monkeypatch.setattr(
+        "panoptes.rules.views.deploy_rule_deployment.delay",
+        lambda deployment_id: queued.append(deployment_id),
+    )
+    client.force_login(engineer_user)
+
+    response = client.post(reverse("rules:archive", args=[rule.pk]))
+
+    assert response.status_code == 302
+    rule.refresh_from_db()
+    assert rule.status == "archived"
+    assert queued == []
+    assert not Deployment.objects.filter(rule=rule, action=DeploymentAction.DISABLE).exists()
+
+
+@pytest.mark.django_db
+def test_rule_detail_offers_disable_option_for_deployed_targets(
+    rule, version, target, engineer_user, client, monkeypatch
+):
+    connector = FakeConnector(matching_remote(version))
+    patch_connector(monkeypatch, connector)
+    deploy = services.request_deploy(
+        rule=rule,
+        target=target,
+        rule_version=version,
+        actor=engineer_user,
+    )
+    deploy_rule_deployment.run(str(deploy.pk))
+    client.force_login(engineer_user)
+
+    response = client.get(reverse("rules:detail", args=[rule.pk]))
+
+    content = " ".join(response.content.decode().split())
+    assert response.status_code == 200
+    assert response.context["deployed_target_count"] == 1
+    assert "Also disable active deployments (1 target)" in content
+    assert 'name="disable_deployments"' in content

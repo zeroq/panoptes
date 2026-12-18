@@ -18,6 +18,8 @@ from panoptes.connectors import (
     connector_payload_fit,
     connector_supports_managed_rules,
 )
+from panoptes.deployments import services as deployment_services
+from panoptes.deployments.errors import DeploymentError
 from panoptes.deployments.models import (
     Deployment,
     DeploymentAction,
@@ -25,6 +27,7 @@ from panoptes.deployments.models import (
     DeploymentStatus,
     DeploymentTarget,
 )
+from panoptes.deployments.tasks import deploy_rule_deployment
 from panoptes.rules.diff import build_diff
 from panoptes.rules.forms import (
     PublishRuleForm,
@@ -177,6 +180,9 @@ def _detail_context(
         }
         for target in targets
     ]
+    deployed_target_count = sum(
+        1 for row in deployment_rows if row["state"] is not None and row["state"].remote_id
+    )
     latest_deployment = (
         Deployment.objects.filter(rule=rule)
         .select_related("target", "rule_version")
@@ -202,6 +208,7 @@ def _detail_context(
         "can_manage": can_manage,
         "is_archived": is_archived,
         "deployment_rows": deployment_rows,
+        "deployed_target_count": deployed_target_count,
         "latest_deployment": latest_deployment,
         "has_deployment_targets": bool(targets),
         "supports_managed_rules": connector_supports_managed_rules(rule.platform),
@@ -383,7 +390,33 @@ def rule_archive(request, pk):
         return redirect("rules:detail", pk=pk)
     rule = _get_rule(pk)
     archive_rule(rule=rule, actor=request.user)
-    messages.success(request, f"Archived {rule.name}.")
+    disable_deployments = request.POST.get("disable_deployments") in {"1", "on", "true"}
+    queued: list[str] = []
+    skipped: list[str] = []
+    if disable_deployments:
+        targets = DeploymentTarget.objects.filter(
+            platform=rule.platform,
+            is_active=True,
+        ).order_by("environment", "name")
+        for target in targets:
+            try:
+                deployment = deployment_services.request_disable(
+                    rule=rule,
+                    target=target,
+                    actor=request.user,
+                    message="Disable deployment when archiving rule",
+                )
+            except DeploymentError as exc:
+                skipped.append(f"{target.name}: {exc}")
+            else:
+                deploy_rule_deployment.delay(str(deployment.pk))
+                queued.append(target.name)
+    message = f"Archived {rule.name}."
+    if queued:
+        message += f" Queued disable for {', '.join(queued)}."
+    messages.success(request, message)
+    if skipped:
+        messages.warning(request, f"Skipped disable for: {'; '.join(skipped)}.")
     return redirect("rules:detail", pk=rule.pk)
 
 
