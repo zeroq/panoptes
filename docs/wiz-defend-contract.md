@@ -84,6 +84,16 @@ only by the `panoptes:<rule>:v<semver>:<sha>` tag. `fetch_deployed_state` and
 drift comparison fall back to parsing that tag marker when the description
 marker is absent. Other connectors keep the strict rejection by default.
 
+Trimming is reported rather than silent: `_fit_payload_limits` returns a
+`PayloadFitReport`, and Wiz `deploy_rule` sets `description_truncated`,
+`original_description_length`, and `dropped_tags` (plus `dropped_tag_count`) on
+`DeploymentResult` and in its `raw["payload_fit"]` summary. `complete_deployment`
+copies these counts into the `deployment.succeeded` audit metadata, and the rule
+detail deployment panel shows a warning (computed without network access via
+`connector_payload_fit`) when the description will be truncated or tags dropped.
+Severe overflows remain non-blocking: the marker is always preserved and the
+trim is surfaced to operators instead of refusing the deploy.
+
 ## Managed rule overrides
 
 Built-in Wiz rules can be governed without a Panoptes-authored query:
@@ -186,5 +196,6 @@ Built-in Wiz rules can be governed without a Panoptes-authored query:
 introspection schemas (valid schema, missing operation, missing input field,
 missing severity value, missing nested detection field) and tests the management
 command with mocked HTTP. `tests/test_connectors_wiz.py` covers OAuth, errors,
-rate limits, deployment/validation, drift, metrics, and metadata enforcement
-against mocked `respx` responses.
+rate limits, deployment/validation, drift, metrics, metadata enforcement, and
+payload-fit reporting against mocked `respx` responses; `tests/test_deployments.py`
+covers audit metadata and the rule-detail trimming warning.
