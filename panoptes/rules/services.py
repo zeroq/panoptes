@@ -258,6 +258,18 @@ def archive_rule(*, rule: Rule, actor=None, reason: str = "") -> Rule:
 
 
 @transaction.atomic
+def sync_rule_tags(rule: Rule) -> Rule:
+    """Normalize tags and resync the catalog tag index for a rule.
+
+    Call after migrations or maintenance scripts that bypass the normal
+    ``Rule.save()``/``RuleQuerySet`` write paths.
+    """
+    rule.tags = normalize_tags(rule.tags or [])
+    rule.save(update_fields=["tags", "updated_at"])
+    return rule
+
+
+@transaction.atomic
 def restore_rule(*, rule: Rule, actor=None, status: str | None = None) -> Rule:
     """Restore an archived rule to its pre-archive status (or an explicit one)."""
     if rule.status != RuleStatus.ARCHIVED:

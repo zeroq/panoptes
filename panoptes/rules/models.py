@@ -3,7 +3,8 @@ from __future__ import annotations
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from django.db.models.expressions import Expression
 
 from panoptes.rules.tags import normalize_tags
 
@@ -54,6 +55,50 @@ class Tag(models.Model):
         return self.name
 
 
+def _sync_tag_links_for(rule_pks) -> None:
+    for rule in Rule.objects.filter(pk__in=list(rule_pks)):
+        rule._sync_tag_links()
+
+
+class RuleQuerySet(models.QuerySet):
+    """QuerySet whose bulk tag writes keep normalized tags and `tag_links` in sync."""
+
+    def update(self, **kwargs):
+        has_tags = "tags" in kwargs
+        if has_tags and not isinstance(kwargs["tags"], Expression):
+            value = kwargs["tags"]
+            kwargs["tags"] = normalize_tags([] if value is None else value)
+        with transaction.atomic():
+            pks = list(self.values_list("pk", flat=True)) if has_tags else []
+            updated = super().update(**kwargs)
+            if pks:
+                _sync_tag_links_for(pks)
+        return updated
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        objs = list(objs)
+        fields = list(fields)
+        has_tags = "tags" in fields
+        if has_tags:
+            for obj in objs:
+                obj.tags = normalize_tags(obj.tags or [])
+        with transaction.atomic():
+            updated = super().bulk_update(objs, fields, batch_size=batch_size)
+            if has_tags and objs:
+                _sync_tag_links_for(obj.pk for obj in objs)
+        return updated
+
+    def bulk_create(self, objs, *args, **kwargs):
+        objs = list(objs)
+        for obj in objs:
+            obj.tags = normalize_tags(obj.tags or [])
+        with transaction.atomic():
+            created = super().bulk_create(objs, *args, **kwargs)
+            if objs:
+                _sync_tag_links_for(obj.pk for obj in objs)
+        return created
+
+
 class Rule(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
@@ -79,6 +124,8 @@ class Rule(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = RuleQuerySet.as_manager()
 
     class Meta:
         ordering = ["name"]
