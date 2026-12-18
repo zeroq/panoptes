@@ -42,7 +42,7 @@ def test_concurrent_publishes_allocate_distinct_versions(engineer_user):
 
 
 @pytest.mark.skipif(
-    connection.vendor != "postgres",
+    connection.vendor != "postgresql",
     reason="requires PostgreSQL row locking (select_for_update)",
 )
 def test_concurrent_publishes_serialize_under_postgres_row_lock(engineer_user, monkeypatch):

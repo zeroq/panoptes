@@ -8,7 +8,7 @@
 - Vendor payload trimming is reported instead of hidden: `BasePlatformConnector` produces a `PayloadFitReport`, Wiz `deploy_rule` surfaces `description_truncated`/`dropped_tags` on `DeploymentResult`, `complete_deployment` records the counts in `deployment.succeeded` audit metadata, and the rule detail deployment panel warns before deploying when caps will trim the push.
 - Tag writes stay consistent across bulk paths: `RuleQuerySet.update()`/`bulk_update()`/`bulk_create()` normalize tags and resync `tag_links`, and `panoptes.rules.services.sync_rule_tags` repairs rules after raw SQL or `_base_manager` writes. Git-removal archives restored by sync return to their pre-archive status (`rule.restore`), not a stale `rule.yaml` status. Unused tags can be pruned and duplicate tags merged via audited services/admin actions/management commands (`panoptes_prune_tags`, `panoptes_merge_tags`).
 - Archiving offers an opt-in "also disable active deployments" checkbox in the rule detail confirm dialog: per deployed target it queues a `DeploymentAction.DISABLE` row (`set_rule_status(enabled=false)` via Celery, outcome recorded in deployment history and `DeploymentStatus.DISABLED`).
-- Postgres row-locking concurrency coverage runs in CI against a PostgreSQL 16 service (`tests/test_rules_concurrency.py`); SQLite still exercises the retry/backoff path. Local Postgres runs use `pytest --ds=panoptes.config.settings.test_postgres ...` built from `POSTGRES_*` in `.env`.
+- Postgres row-locking concurrency coverage runs in CI against a PostgreSQL 16 service (`tests/test_rules_concurrency.py`); SQLite still exercises the retry/backoff path. Local Postgres runs use `pytest --reuse-db --ds=panoptes.config.settings.test_postgres ...` built from `POSTGRES_*` in `.env`, using the named database directly as the test database so restricted hosts only need access to that database.
 - Remaining hardening: Rules UI test coverage is still being completed (#4); Wiz live-contract verification is tracked in #17; deployment retry/backoff is tracked in #19, and same-target request deduplication in #20.
 - Python target is 3.12+; local `.venv` is Python 3.14. `daphne` is intentionally not installed (`cbor2` has no py3.14 wheel), so `runserver` is WSGI and does not serve WebSockets yet — use an ASGI server before adding Channels consumers.
 - Git repo initialized on `main`; `.env`, `.venv`, `db.sqlite3`, `rules_repo/`, `.cache/` are ignored.
@@ -36,7 +36,7 @@ python manage.py createsuperuser
 python manage.py runserver
 pytest                                   # full suite (SQLite)
 pytest tests/test_accounts.py::test_name # single test
-pytest --ds=panoptes.config.settings.test_postgres tests/test_rules_concurrency.py  # Postgres locking
+pytest --reuse-db --ds=panoptes.config.settings.test_postgres tests/test_rules_concurrency.py  # Postgres locking
 ruff check . && ruff format --check .    # lint, then format check
 ./scripts/build_css.sh                   # rebuild static/css/app.css
 ```

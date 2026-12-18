@@ -57,7 +57,7 @@ Useful commands:
 
 ```bash
 pytest
-pytest --ds=panoptes.config.settings.test_postgres tests/test_rules_concurrency.py  # local PostgreSQL locking tests
+pytest --reuse-db --ds=panoptes.config.settings.test_postgres tests/test_rules_concurrency.py  # local PostgreSQL locking tests
 ruff check . && ruff format --check .
 ./scripts/build_css.sh                 # rebuild Tailwind CSS after template changes
 python manage.py panoptes_sync_git     # import rules from Git
@@ -70,7 +70,7 @@ python manage.py panoptes_merge_tags old-tag new-tag
 CI (`.github/workflows/ci.yml`) runs the full SQLite suite and a PostgreSQL 16
 service job for the rule-publishing concurrency tests. For local PostgreSQL runs,
 set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and
-`POSTGRES_TEST_NAME` in `.env` and use the `test_postgres` settings module shown above.
+`POSTGRES_TEST_NAME` in `.env` and use the `test_postgres` settings module shown above (it uses that database directly with `--reuse-db`).
 
 ## Configuration
 
