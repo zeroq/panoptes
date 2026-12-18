@@ -5,7 +5,7 @@ import logging
 from celery import shared_task
 
 from panoptes.deployments.connectors import connector_for_target
-from panoptes.deployments.drift import compare_remote_state
+from panoptes.deployments.drift import compare_managed_override, compare_remote_state
 from panoptes.deployments.errors import DeploymentConflict
 from panoptes.deployments.models import Deployment, DeploymentAction
 from panoptes.deployments.progress import broadcast_deployment
@@ -41,12 +41,24 @@ def deploy_rule_deployment(deployment_id) -> dict:
     connector = None
     try:
         connector = connector_for_target(deployment.target)
-        result = connector.deploy_rule(
-            deployment.rule_version,
-            remote_id=state.remote_id or None,
-            enabled=deployment.enabled,
-            target=deployment.target.environment,
-        )
+        is_managed = deployment.remote_kind == "managed" or deployment.rule_version_id is None
+        if is_managed:
+            remote_id = deployment.remote_id or state.remote_id
+            if not remote_id:
+                raise DeploymentConflict("This managed rule has no remote id configured")
+            result = connector.update_managed_override(
+                remote_id,
+                enabled=deployment.enabled,
+                generate_issue=deployment.generate_issue,
+                scope_exclusions=deployment.scope_exclusions,
+            )
+        else:
+            result = connector.deploy_rule(
+                deployment.rule_version,
+                remote_id=state.remote_id or None,
+                enabled=deployment.enabled,
+                target=deployment.target.environment,
+            )
         remote_state = None
         if result.remote_id:
             try:
@@ -93,11 +105,24 @@ def check_deployment_drift(deployment_id) -> dict:
             raise DeploymentConflict("This rule has not been deployed to the selected target")
         connector = connector_for_target(deployment.target)
         remote_state = connector.fetch_deployed_state(state.remote_id)
-        report = compare_remote_state(
-            deployment.rule_version,
-            remote_state,
-            expected_enabled=state.desired_enabled,
+        is_managed = (
+            deployment.remote_kind == "managed"
+            or state.remote_kind == "managed"
+            or deployment.rule_version_id is None
         )
+        if is_managed:
+            report = compare_managed_override(
+                remote_state,
+                enabled=state.desired_enabled,
+                generate_issue=state.desired_generate_issue,
+                scope_exclusions=list(state.desired_scope_exclusions or []),
+            )
+        else:
+            report = compare_remote_state(
+                deployment.rule_version,
+                remote_state,
+                expected_enabled=state.desired_enabled,
+            )
         deployment = complete_drift_check(deployment, report, remote_state)
     except Exception as exc:
         deployment = fail_deployment(deployment, exc)

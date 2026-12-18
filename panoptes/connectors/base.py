@@ -310,6 +310,11 @@ def available_connectors() -> tuple[str, ...]:
     return tuple(sorted(_CONNECTOR_REGISTRY))
 
 
+def connector_supports_managed_rules(platform: str) -> bool:
+    connector_class = _CONNECTOR_REGISTRY.get(str(platform))
+    return bool(connector_class and connector_class.supports_managed_rules)
+
+
 def get_connector(platform: str, **kwargs) -> BasePlatformConnector:
     key = str(platform)
     connector_class = _CONNECTOR_REGISTRY.get(key)

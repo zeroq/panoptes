@@ -10,7 +10,7 @@
         <i class="fa-solid fa-arrows-rotate animate-spin" aria-hidden="true"></i>
         <span data-deployment-progress-label>{{ deployment.get_status_display }}</span>
         <span class="text-indigo-300/70">
-          {{ deployment.get_action_display }} v{{ deployment.rule_version.semver }} → {{ deployment.target.name }}
+          {{ deployment.get_action_display }} {{ deployment.version_label }} → {{ deployment.target.name }}
         </span>
       </p>
       <a

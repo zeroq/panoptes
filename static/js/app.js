@@ -21,6 +21,12 @@
     }
   });
 
+  document.querySelectorAll("[data-managed-override-open]").forEach((button) => {
+    button.addEventListener("click", () => {
+      openDialog(button.dataset.managedOverrideOpen);
+    });
+  });
+
   document.querySelectorAll("[data-dialog-close]").forEach((button) => {
     button.addEventListener("click", () => {
       const dialog = document.getElementById(button.dataset.dialogClose);

@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Prefetch
+from django.db.models import Count, Prefetch
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -13,7 +13,14 @@ from django.views.decorators.http import require_GET
 
 from panoptes.accounts.models import Role
 from panoptes.accounts.rbac import role_required
-from panoptes.deployments.models import Deployment, DeploymentState, DeploymentTarget
+from panoptes.connectors import connector_supports_managed_rules
+from panoptes.deployments.models import (
+    Deployment,
+    DeploymentAction,
+    DeploymentState,
+    DeploymentStatus,
+    DeploymentTarget,
+)
 from panoptes.rules.diff import build_diff
 from panoptes.rules.forms import (
     PublishRuleForm,
@@ -144,7 +151,28 @@ def _detail_context(
             "target", "current_version"
         )
     }
-    deployment_rows = [{"target": target, "state": states.get(target.pk)} for target in targets]
+    managed_history = {
+        row["target_id"]: row["total"]
+        for row in (
+            Deployment.objects.filter(
+                rule=rule,
+                target__in=targets,
+                remote_kind="managed",
+                status__in=[DeploymentStatus.SYNCED, DeploymentStatus.DISABLED],
+            )
+            .exclude(action=DeploymentAction.DRIFT_CHECK)
+            .values("target_id")
+            .annotate(total=Count("id"))
+        )
+    }
+    deployment_rows = [
+        {
+            "target": target,
+            "state": states.get(target.pk),
+            "managed_can_rollback": managed_history.get(target.pk, 0) >= 2,
+        }
+        for target in targets
+    ]
     latest_deployment = (
         Deployment.objects.filter(rule=rule)
         .select_related("target", "rule_version")
@@ -166,6 +194,7 @@ def _detail_context(
         "deployment_rows": deployment_rows,
         "latest_deployment": latest_deployment,
         "has_deployment_targets": bool(targets),
+        "supports_managed_rules": connector_supports_managed_rules(rule.platform),
         **_metric_context(rule),
         "query_language": QUERY_LANGUAGES.get(rule.platform, "plaintext"),
         "query_extension": PLATFORM_QUERY_EXTENSIONS.get(rule.platform, "query"),

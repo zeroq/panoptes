@@ -14,7 +14,7 @@ class DeploymentTargetAdmin(admin.ModelAdmin):
 
 @admin.register(DeploymentState)
 class DeploymentStateAdmin(admin.ModelAdmin):
-    list_display = ("rule", "target", "status", "current_version", "last_checked_at")
+    list_display = ("rule", "target", "status", "remote_kind", "current_version", "last_checked_at")
     list_filter = ("status", "target__platform", "target__environment")
     search_fields = ("rule__name", "target__name", "remote_id")
     readonly_fields = [field.name for field in DeploymentState._meta.fields]
@@ -31,7 +31,15 @@ class DeploymentStateAdmin(admin.ModelAdmin):
 
 @admin.register(Deployment)
 class DeploymentAdmin(admin.ModelAdmin):
-    list_display = ("rule", "rule_version", "target", "action", "status", "created_at")
+    list_display = (
+        "rule",
+        "rule_version",
+        "remote_kind",
+        "target",
+        "action",
+        "status",
+        "created_at",
+    )
     list_filter = ("action", "status", "target__platform", "target__environment")
     search_fields = ("rule__name", "target__name", "remote_id")
     readonly_fields = [field.name for field in Deployment._meta.fields]

@@ -94,6 +94,9 @@ class DeploymentState(models.Model):
         default=DeploymentStatus.PENDING,
     )
     desired_enabled = models.BooleanField(default=True)
+    remote_kind = models.CharField(max_length=20, blank=True)
+    desired_generate_issue = models.BooleanField(null=True, blank=True)
+    desired_scope_exclusions = models.JSONField(default=list, blank=True)
     remote_id = models.CharField(max_length=200, blank=True)
     remote_state = models.JSONField(default=dict, blank=True)
     drift = models.JSONField(default=dict, blank=True)
@@ -144,6 +147,8 @@ class Deployment(models.Model):
     )
     rule_version = models.ForeignKey(
         RuleVersion,
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="deployments",
     )
@@ -159,6 +164,9 @@ class Deployment(models.Model):
         default=DeploymentStatus.PENDING,
     )
     enabled = models.BooleanField(default=True)
+    remote_kind = models.CharField(max_length=20, blank=True)
+    generate_issue = models.BooleanField(null=True, blank=True)
+    scope_exclusions = models.JSONField(null=True, blank=True)
     remote_id = models.CharField(max_length=200, blank=True)
     remote_state = models.JSONField(default=dict, blank=True)
     drift = models.JSONField(default=dict, blank=True)
@@ -203,7 +211,13 @@ class Deployment(models.Model):
         ]
 
     def __str__(self) -> str:
-        return f"{self.get_action_display()} {self.rule} v{self.rule_version.semver}"
+        return f"{self.get_action_display()} {self.rule} {self.version_label}"
+
+    @property
+    def version_label(self) -> str:
+        if self.rule_version_id:
+            return f"v{self.rule_version.semver}"
+        return "managed override"
 
     def delete(self, *args, **kwargs):
         raise ValueError("Deployment history cannot be deleted")
