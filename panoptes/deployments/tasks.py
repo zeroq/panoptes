@@ -33,7 +33,11 @@ def deploy_rule_deployment(deployment_id) -> dict:
     )
     if deployment is None:
         return {"status": "missing", "deployment_id": str(deployment_id)}
-    if deployment.action not in {DeploymentAction.DEPLOY, DeploymentAction.ROLLBACK}:
+    if deployment.action not in {
+        DeploymentAction.DEPLOY,
+        DeploymentAction.ROLLBACK,
+        DeploymentAction.DISABLE,
+    }:
         return {"status": "skipped", "deployment_id": str(deployment.pk)}
     if deployment.is_terminal:
         return {"status": deployment.status, "deployment_id": str(deployment.pk)}
@@ -45,7 +49,12 @@ def deploy_rule_deployment(deployment_id) -> dict:
     try:
         connector = connector_for_target(deployment.target)
         is_managed = deployment.remote_kind == "managed" or deployment.rule_version_id is None
-        if is_managed:
+        if deployment.action == DeploymentAction.DISABLE:
+            remote_id = deployment.remote_id or state.remote_id
+            if not remote_id:
+                raise DeploymentConflict("This rule has no remote id to disable")
+            result = connector.set_rule_status(remote_id, enabled=False)
+        elif is_managed:
             remote_id = deployment.remote_id or state.remote_id
             if not remote_id:
                 raise DeploymentConflict("This managed rule has no remote id configured")

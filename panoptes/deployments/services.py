@@ -285,6 +285,78 @@ def _synced_managed_history(rule: Rule, target: DeploymentTarget, limit: int = 2
     )
 
 
+@transaction.atomic
+def request_disable(
+    *,
+    rule: Rule,
+    target: DeploymentTarget,
+    actor=None,
+    message: str = "",
+) -> Deployment:
+    """Queue disabling a deployed rule on a target.
+
+    Unlike deploy/rollback this is allowed for archived rules so operators can
+    stop detections while archiving. The outcome is recorded as its own
+    ``Deployment`` history row for the target.
+    """
+    if target.platform != rule.platform:
+        raise DeploymentConflict("Deployment target does not match the rule platform")
+    state = DeploymentState.objects.select_for_update().filter(rule=rule, target=target).first()
+    if state is None or not state.remote_id:
+        raise DeploymentConflict("This rule has no remote deployment to disable on this target")
+    active = _active_deployment(rule, target)
+    if active is not None:
+        raise DeploymentConflict(
+            f"A {active.get_action_display().lower()} is already "
+            f"{active.get_status_display().lower()} for this rule and target; "
+            "wait for it to finish before requesting another action"
+        )
+    previous = Deployment.objects.filter(rule=rule, target=target).order_by("-created_at").first()
+    try:
+        with transaction.atomic():
+            deployment = Deployment.objects.create(
+                rule=rule,
+                rule_version=state.current_version,
+                target=target,
+                action=DeploymentAction.DISABLE,
+                status=DeploymentStatus.PENDING,
+                enabled=False,
+                remote_kind=state.remote_kind or "custom",
+                remote_id=state.remote_id,
+                message=message,
+                requested_by=actor if getattr(actor, "is_authenticated", False) else None,
+                previous_deployment=previous,
+            )
+    except IntegrityError as exc:
+        raise DeploymentConflict(
+            "Another deployment request for this rule and target is already pending or running"
+        ) from exc
+    state.status = DeploymentStatus.PENDING
+    state.desired_enabled = False
+    state.last_error = ""
+    state.save(update_fields=["status", "desired_enabled", "last_error", "updated_at"])
+    record_audit(
+        actor,
+        "deployment.request",
+        target=deployment,
+        metadata={
+            "action": DeploymentAction.DISABLE,
+            "rule_id": str(rule.pk),
+            "target_id": str(target.pk),
+            "target": target.name,
+            "environment": target.environment,
+            "version": state.current_version.semver if state.current_version_id else "",
+            "remote_kind": deployment.remote_kind,
+            "remote_id": deployment.remote_id,
+            "enabled": False,
+            "generate_issue": None,
+            "scope_exclusions": [],
+            "rollback_of": "",
+        },
+    )
+    return deployment
+
+
 def request_managed_rollback(
     *,
     rule: Rule,
@@ -434,9 +506,7 @@ def complete_deployment(
     state_payload = remote_state_to_dict(remote_state) if remote_state else dict(result.raw)
 
     is_managed = locked.remote_kind == "managed" or locked.rule_version_id is None
-    status = (
-        DeploymentStatus.DISABLED if is_managed and not locked.enabled else DeploymentStatus.SYNCED
-    )
+    status = DeploymentStatus.DISABLED if not locked.enabled else DeploymentStatus.SYNCED
     locked.status = status
     locked.remote_id = remote_id
     locked.remote_state = state_payload

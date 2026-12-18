@@ -39,7 +39,26 @@
         {% endif %}
       </p>
 
-      {% if not is_archived %}
+      {% if not is_archived and deployed_target_count %}
+        <label class="mt-3 flex items-start gap-2 rounded border border-amber-700/60 bg-amber-950/60 p-3 text-xs text-amber-200">
+          <input
+            type="checkbox"
+            name="disable_deployments"
+            value="1"
+            class="mt-0.5 h-3.5 w-3.5 rounded border-slate-600 bg-slate-800 accent-amber-500"
+          />
+          <span>
+            <span class="block font-medium">
+              Also disable active deployments ({{ deployed_target_count }} target{{ deployed_target_count|pluralize }})
+            </span>
+            <span class="mt-1 block text-amber-100/80">
+              Queues <code>set_rule_status(enabled=false)</code> per deployed target via
+              Celery and records each outcome in deployment history. Leave unchecked to
+              hide the rule in Panoptes while leaving platform detections enabled.
+            </span>
+          </span>
+        </label>
+      {% elif not is_archived %}
         <p class="mt-3 flex items-start gap-2 rounded border border-amber-700/60 bg-amber-950/60 p-3 text-xs text-amber-200">
           <i class="fa-solid fa-triangle-exclamation mt-0.5" aria-hidden="true"></i>
           Archiving does not disable the rule on connected platforms. Roll back or disable
@@ -78,6 +97,12 @@
       class="mt-4"
     >
       {% csrf_token %}
+      {% if not is_archived and deployed_target_count %}
+        <label class="mb-2 flex items-center gap-2 text-xs text-slate-300">
+          <input type="checkbox" name="disable_deployments" value="1" class="h-3.5 w-3.5 accent-amber-500" />
+          Also disable active deployments ({{ deployed_target_count }} target{{ deployed_target_count|pluralize }})
+        </label>
+      {% endif %}
       <button
         type="submit"
         class="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-slate-200 hover:bg-slate-700"

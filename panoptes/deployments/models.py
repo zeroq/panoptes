@@ -27,6 +27,7 @@ class DeploymentAction(models.TextChoices):
     DEPLOY = "deploy", "Deploy"
     ROLLBACK = "rollback", "Rollback"
     DRIFT_CHECK = "drift_check", "Drift check"
+    DISABLE = "disable", "Disable"
 
 
 class DeploymentTarget(models.Model):
